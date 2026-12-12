@@ -4,6 +4,9 @@ import {
   NotificationType,
   createNotification,
   deleteLocalFile,
+  transferReleasedCharges,
+  lockTrackCharge,
+  runTransactionWithRetry,
 } from "@wavtopia/core-storage";
 import {
   createQueue,
@@ -167,10 +170,11 @@ export async function fullTrackReplacementProcessor(
 
     // The user is charged for the new audio, and refunded whatever they were
     // charged for the previous full track (nothing, if it was shared with the
-    // upstream track of a fork)
+    // upstream track of a fork). This is checked against the user's capacity
+    // now, and worked out again from the locked track when it's updated, in
+    // case the charge has changed in the meantime.
     const newSeconds = quotaSecondsFor(waveformResult.duration);
-    const prevSeconds = track.fullTrackQuotaSeconds;
-    const secondsChange = newSeconds - prevSeconds;
+    const secondsChange = newSeconds - track.fullTrackQuotaSeconds;
 
     if (!(await checkUserHasCapacity({ user, secondsChange }, prisma))) {
       console.warn(
@@ -226,41 +230,63 @@ export async function fullTrackReplacementProcessor(
     console.log("Full track FLAC uploaded");
 
     // Update the track and the user's storage together
-    const notification = await prisma.$transaction(async (tx) => {
-      await tx.track.update({
-        where: { id: trackId },
-        data: {
-          originalUrl: null,
-          fullTrackMp3Url: mp3Url,
-          fullTrackWavUrl: null,
-          fullTrackFlacUrl: flacUrl,
-          mp3SizeBytes: mp3Buffer.length,
-          wavSizeBytes: null,
-          flacSizeBytes: flacBuffer!.length,
-          isFlacSource: true,
-          waveformData: waveformResult.peaks,
-          duration: waveformResult.duration,
-          fullTrackQuotaSeconds: newSeconds,
-          // Reset conversion status and timestamps when file is processed
-          wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-          flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-          wavCreatedAt: null,
-          flacCreatedAt: new Date(),
-          wavLastRequestedAt: null,
-          flacLastRequestedAt: null,
-        },
-      });
+    const { notification, prevFiles } = await runTransactionWithRetry(
+      prisma,
+      async (tx) => {
+        // Read the track's current full track charge and files with the row
+        // locked, as they may have changed since the job started (e.g. a
+        // charge passed on to it)
+        const prev = await lockTrackCharge(tx, trackId);
+        if (!prev) {
+          throw new Error(`Track ${trackId} not found`);
+        }
+        const secondsChange = newSeconds - prev.fullTrackQuotaSeconds;
 
-      if (secondsChange === 0) {
-        return undefined;
+        await tx.track.update({
+          where: { id: trackId },
+          data: {
+            originalUrl: null,
+            fullTrackMp3Url: mp3Url,
+            fullTrackWavUrl: null,
+            fullTrackFlacUrl: flacUrl,
+            mp3SizeBytes: mp3Buffer.length,
+            wavSizeBytes: null,
+            flacSizeBytes: flacBuffer!.length,
+            isFlacSource: true,
+            waveformData: waveformResult.peaks,
+            duration: waveformResult.duration,
+            fullTrackQuotaSeconds: newSeconds,
+            // Reset conversion status and timestamps when file is processed
+            wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+            flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+            wavCreatedAt: null,
+            flacCreatedAt: new Date(),
+            wavLastRequestedAt: null,
+            flacLastRequestedAt: null,
+          },
+        });
+
+        // If other tracks still use the previous full track audio, the one
+        // that paid for it passes its charge on to one of them
+        await transferReleasedCharges(tx, { fullTracks: [prev] });
+
+        const prevFiles = [
+          track.originalUrl,
+          prev.fullTrackMp3Url,
+          prev.fullTrackWavUrl,
+          prev.fullTrackFlacUrl,
+        ];
+        if (secondsChange === 0) {
+          return { notification: undefined, prevFiles };
+        }
+        await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
+        const result = await updateUserStorage(
+          { userId: user.id, secondsChange },
+          tx
+        );
+        return { notification: result.notification, prevFiles };
       }
-      await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
-      const result = await updateUserStorage(
-        { userId: user.id, secondsChange },
-        tx
-      );
-      return result.notification;
-    });
+    );
 
     if (notification) {
       console.warn(
@@ -270,12 +296,7 @@ export async function fullTrackReplacementProcessor(
 
     // Delete the previous audio files, unless another track or stem (e.g. the
     // upstream track of a fork, or a fork of this track) still uses them
-    await deleteUnreferencedFiles([
-      track.originalUrl,
-      track.fullTrackMp3Url,
-      track.fullTrackWavUrl,
-      track.fullTrackFlacUrl,
-    ]);
+    await deleteUnreferencedFiles(prevFiles);
 
     try {
       await deleteLocalFile(audioFileUrl);

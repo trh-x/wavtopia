@@ -7,6 +7,9 @@ import {
   AudioFileConversionStatus,
   config,
   normalizeFilePath,
+  transferReleasedCharges,
+  lockTrackCharge,
+  runTransactionWithRetry,
   updateUserStorage,
 } from "@wavtopia/core-storage";
 import {
@@ -211,11 +214,18 @@ export async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>)
     // refunded whatever they were charged for the previous full track
     // (nothing, if it was shared with the upstream track of a fork)
     const newSeconds = quotaSecondsFor(waveformResult.duration);
-    const prevSeconds = track.fullTrackQuotaSeconds;
-    const secondsChange = newSeconds - prevSeconds;
 
     // Update the track in the database with new files
-    await prisma.$transaction(async (tx) => {
+    const prevFiles = await runTransactionWithRetry(prisma, async (tx) => {
+      // Read the track's current full track charge and files with the row
+      // locked, as they may have changed since the job started (e.g. a
+      // charge passed on to it)
+      const prev = await lockTrackCharge(tx, trackId);
+      if (!prev) {
+        throw new Error(`Track ${trackId} not found`);
+      }
+      const secondsChange = newSeconds - prev.fullTrackQuotaSeconds;
+
       await tx.track.update({
         where: { id: trackId },
         data: {
@@ -239,19 +249,25 @@ export async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>)
         },
       });
 
+      // If other tracks still use the previous full track audio, the one
+      // that paid for it passes its charge on to one of them
+      await transferReleasedCharges(tx, { fullTracks: [prev] });
+
       if (secondsChange !== 0) {
         await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
         await updateUserStorage({ userId: track.userId, secondsChange }, tx);
       }
+
+      return [
+        prev.fullTrackWavUrl,
+        prev.fullTrackMp3Url,
+        prev.fullTrackFlacUrl,
+      ];
     });
 
     // Delete the previous full track audio files, unless another track (e.g.
     // the upstream track of a fork, or a fork of this track) still uses them
-    await deleteUnreferencedFiles([
-      track.fullTrackWavUrl,
-      track.fullTrackMp3Url,
-      track.fullTrackFlacUrl,
-    ]);
+    await deleteUnreferencedFiles(prevFiles);
 
     console.log(`Track regeneration completed for: ${trackId}`);
 

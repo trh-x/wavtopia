@@ -13,6 +13,18 @@ export {
 export { createNotification } from "./services/notifications";
 export { isFileReferencedElsewhere } from "./services/file-references";
 export {
+  isRetryableTransactionError,
+  runTransactionWithRetry,
+} from "./services/transactions";
+export {
+  incrementTrackQuotaSeconds,
+  lockStemCharge,
+  lockTrackCharge,
+  transferReleasedCharges,
+  type ReleasedStem,
+  type ReleasedFullTrack,
+} from "./services/quota-transfer";
+export {
   checkUserHasCapacity,
   updateUserStorage,
   type UpdateStorageParams,

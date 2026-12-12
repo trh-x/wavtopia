@@ -364,6 +364,63 @@ describe("stemProcessingProcessor", () => {
     expect(fakeStorage.deleted.sort()).toEqual(["stems/mine.flac", "stems/mine.mp3"]);
   });
 
+  it("passes the previous audio's charge to the oldest fork still using it", async () => {
+    const owner = await createUser({ currentUsedQuotaSeconds: 100 });
+    const original = await createTrack(owner, {
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      totalQuotaSeconds: 10,
+    });
+    const stem = await createStem(original, {
+      mp3Url: "stems/orig.mp3",
+      flacUrl: "stems/orig.flac",
+      duration: 10,
+      quotaSeconds: 10,
+    });
+    const forker = await createUser({ currentUsedQuotaSeconds: 5 });
+    const fork = await createTrack(forker, {
+      createdAt: new Date("2026-01-01T00:01:00Z"),
+      isFork: true,
+      forkedFromId: original.id,
+    });
+    const forkStem = await createStem(fork, {
+      mp3Url: "stems/orig.mp3",
+      flacUrl: "stems/orig.flac",
+      duration: 10,
+    });
+    const upload = createUpload("new.wav", createWav({ samples: sine(4) }));
+
+    await stemProcessingProcessor(
+      createJob({
+        stemId: stem.id,
+        stemFileUrl: upload,
+        stemFileName: "new.wav",
+        trackId: original.id,
+        userId: owner.id,
+        operation: "replace_stem",
+      }) as any
+    );
+
+    // The owner pays for the new audio instead of the old
+    expect((await getUser(owner.id)).currentUsedQuotaSeconds).toBe(94);
+    expect((await getTrack(original.id)).totalQuotaSeconds).toBe(4);
+    // The fork, which still uses the old audio, now pays for it
+    expect(
+      (await prisma.stem.findUniqueOrThrow({ where: { id: forkStem.id } }))
+        .quotaSeconds
+    ).toBe(10);
+    expect((await getTrack(fork.id)).totalQuotaSeconds).toBe(10);
+    expect((await getUser(forker.id)).currentUsedQuotaSeconds).toBe(15);
+    expect(
+      await prisma.notification.count({
+        where: {
+          userId: forker.id,
+          type: NotificationType.STORAGE_CHARGE_TRANSFERRED,
+        },
+      })
+    ).toBe(1);
+    expect(fakeStorage.deleted).toEqual([]);
+  });
+
   it("queues a track regeneration", async () => {
     const { forker, fork, stem } = await forkWithStem();
     const upload = createUpload("new.wav", createWav({ samples: sine(1) }));
@@ -521,7 +578,9 @@ describe("trackRegenerationProcessor", () => {
 
   it("keeps previous files that a fork of the track still uses", async () => {
     const user = await createUser();
+    // Only forks are regenerated
     const track = await createTrack(user, {
+      isFork: true,
       fullTrackMp3Url: "tracks/mine.mp3",
       fullTrackFlacUrl: "tracks/mine.flac",
     });
@@ -539,6 +598,42 @@ describe("trackRegenerationProcessor", () => {
     );
 
     expect(fakeStorage.deleted).toEqual([]);
+  });
+
+  it("passes the previous full track's charge to a fork still using it", async () => {
+    const owner = await createUser({ currentUsedQuotaSeconds: 100 });
+    // Only forks are regenerated, so this is a fork with its own full track
+    const original = await createTrack(owner, {
+      isFork: true,
+      fullTrackMp3Url: "tracks/orig.mp3",
+      fullTrackFlacUrl: "tracks/orig.flac",
+      duration: 30,
+      fullTrackQuotaSeconds: 30,
+      totalQuotaSeconds: 30,
+    });
+    const forker = await createUser();
+    const fork = await createTrack(forker, {
+      isFork: true,
+      forkedFromId: original.id,
+      fullTrackMp3Url: "tracks/orig.mp3",
+      fullTrackFlacUrl: "tracks/orig.flac",
+      duration: 30,
+    });
+    fakeStorage.objects.set("stems/a.flac", Buffer.from("flac"));
+    await createStem(original, { flacUrl: "stems/a.flac" });
+
+    await trackRegenerationProcessor(
+      createJob({ trackId: original.id, reason: "stem_updated" }) as any
+    );
+
+    expect(fakeStorage.deleted).toEqual([]);
+    const updated = await getTrack(fork.id);
+    expect(updated.fullTrackQuotaSeconds).toBe(30);
+    expect(updated.totalQuotaSeconds).toBe(30);
+    expect((await getUser(forker.id)).currentUsedQuotaSeconds).toBe(30);
+    // The owner was refunded the old full track, and charged the new one
+    expect((await getTrack(original.id)).fullTrackQuotaSeconds).toBe(2);
+    expect((await getUser(owner.id)).currentUsedQuotaSeconds).toBe(72);
   });
 
   it("detects the source format from the extension, not a substring", async () => {

@@ -57,23 +57,5 @@ export function calculateTotalQuotaSeconds(
   );
 }
 
-/**
- * Adds to a track's totalQuotaSeconds atomically. Tracks created before
- * totalQuotaSeconds was tracked have NULL, which is treated as 0 (incrementing
- * NULL would leave it NULL).
- */
-export async function incrementTrackQuotaSeconds(
-  tx: Prisma.TransactionClient,
-  trackId: string,
-  secondsChange: number
-): Promise<void> {
-  if (secondsChange === 0) return;
-  await tx.track.updateMany({
-    where: { id: trackId, totalQuotaSeconds: null },
-    data: { totalQuotaSeconds: 0 },
-  });
-  await tx.track.update({
-    where: { id: trackId },
-    data: { totalQuotaSeconds: { increment: secondsChange } },
-  });
-}
+// Shared with the backend
+export { incrementTrackQuotaSeconds } from "@wavtopia/core-storage";

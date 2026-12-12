@@ -38,3 +38,6 @@ pnpm --filter @wavtopia/core-storage migrate:deploy
   `stems.quota_seconds` and `tracks.full_track_quota_seconds`, and fills them
   in for existing tracks and stems. The backend and media service use these
   columns for quota charges and refunds.
+- `20261212000001_add_storage_charge_transferred_notification`: adds the
+  `STORAGE_CHARGE_TRANSFERRED` notification type, sent when a fork inherits
+  the charge for audio it shares with another track.

@@ -401,6 +401,9 @@ enum RequestStatus {
 enum NotificationType {
   EARLY_ACCESS_REQUEST
   STORAGE_QUOTA_WARNING
+  // A fork now pays for audio it shares with another track, which stopped
+  // using (and paying for) it
+  STORAGE_CHARGE_TRANSFERRED
   // Add more types as needed:
   // TRACK_SHARED
   // COMMENT_ADDED

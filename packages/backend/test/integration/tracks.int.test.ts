@@ -267,7 +267,7 @@ describe("admin deleted track listings", () => {
 });
 
 describe("DELETE /api/tracks", () => {
-  it("marks tracks for deletion, queues them and refunds the owner's quota", async () => {
+  it("marks tracks for deletion and queues them, leaving the refund to the deletion job", async () => {
     const user = await createUser({ currentUsedQuotaSeconds: 500 });
     const a = await createTrack(user, { totalQuotaSeconds: 100 });
     const b = await createTrack(user, { totalQuotaSeconds: 150 });
@@ -290,46 +290,11 @@ describe("DELETE /api/tracks", () => {
     expect(statuses.every((t) => t.status === TrackStatus.PENDING_DELETION)).toBe(
       true
     );
+    // The media service's deletion job refunds the quota
     expect(
       (await prisma.user.findUniqueOrThrow({ where: { id: user.id } }))
         .currentUsedQuotaSeconds
-    ).toBe(250);
-  });
-
-  it("refunds each track's owner (not the admin) when an admin deletes tracks", async () => {
-    const admin = await createAdmin({ currentUsedQuotaSeconds: 1000 });
-    const alice = await createUser({ currentUsedQuotaSeconds: 300 });
-    const bob = await createUser({ currentUsedQuotaSeconds: 300 });
-    const a = await createTrack(alice, { totalQuotaSeconds: 100 });
-    const b = await createTrack(bob, { totalQuotaSeconds: 200 });
-    mockMediaService();
-
-    const res = await request(app)
-      .delete("/api/tracks")
-      .set(authHeader(admin))
-      .send({ trackIds: [a.id, b.id] });
-
-    expect(res.status).toBe(202);
-    const quota = async (id: string) =>
-      (await prisma.user.findUniqueOrThrow({ where: { id } }))
-        .currentUsedQuotaSeconds;
-    expect(await quota(admin.id)).toBe(1000);
-    expect(await quota(alice.id)).toBe(200);
-    expect(await quota(bob.id)).toBe(100);
-  });
-
-  it("does not push quota below zero", async () => {
-    const user = await createUser({ currentUsedQuotaSeconds: 50 });
-    const track = await createTrack(user, { totalQuotaSeconds: 100 });
-    mockMediaService();
-    await request(app)
-      .delete("/api/tracks")
-      .set(authHeader(user))
-      .send({ trackIds: [track.id] });
-    expect(
-      (await prisma.user.findUniqueOrThrow({ where: { id: user.id } }))
-        .currentUsedQuotaSeconds
-    ).toBe(0);
+    ).toBe(500);
   });
 
   it("restores the tracks and keeps the quota if the media service fails", async () => {
@@ -388,10 +353,10 @@ describe("DELETE /api/tracks", () => {
     }
   });
 
-  it("does not refund twice when the same track is deleted concurrently", async () => {
-    const user = await createUser({ currentUsedQuotaSeconds: 500 });
+  it("does not queue the same track twice when it's deleted concurrently", async () => {
+    const user = await createUser();
     const track = await createTrack(user, { totalQuotaSeconds: 100 });
-    mockMediaService();
+    const fetchMock = mockMediaService();
     const results = await Promise.all(
       [1, 2].map(() =>
         request(app)
@@ -401,9 +366,6 @@ describe("DELETE /api/tracks", () => {
       )
     );
     expect(results.filter((r) => r.status === 202)).toHaveLength(1);
-    expect(
-      (await prisma.user.findUniqueOrThrow({ where: { id: user.id } }))
-        .currentUsedQuotaSeconds
-    ).toBe(400);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

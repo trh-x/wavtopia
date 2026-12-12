@@ -8,7 +8,6 @@ import {
   decodeCursor,
   Prisma,
   TrackStatus,
-  updateUserStorage,
 } from "@wavtopia/core-storage";
 import { AppError, asyncHandler } from "../middleware/errorHandler";
 import { z } from "zod";
@@ -359,7 +358,6 @@ router.delete("/", async (req, res, next) => {
       select: {
         id: true,
         userId: true,
-        totalQuotaSeconds: true,
       },
     });
 
@@ -429,21 +427,9 @@ router.delete("/", async (req, res, next) => {
       throw new AppError(502, body.error || "Failed to queue track deletion");
     }
 
-    // Preemptively remove the tracks' quota usage from each owner's storage,
-    // although the space won't actually be freed until the scheduled deletion
-    // job has run. Note that an admin may delete other users' tracks.
-    const secondsByOwner = new Map<string, number>();
-    for (const track of tracks) {
-      secondsByOwner.set(
-        track.userId,
-        (secondsByOwner.get(track.userId) ?? 0) + (track.totalQuotaSeconds ?? 0)
-      );
-    }
-    for (const [userId, seconds] of secondsByOwner) {
-      if (seconds > 0) {
-        await updateUserStorage({ userId, secondsChange: -seconds }, prisma);
-      }
-    }
+    // The owners' quota usage is refunded (and any charges for audio that
+    // other tracks still use are passed on) by the deletion job, as each
+    // track is deleted.
 
     const data = await response.json().catch(() => ({}));
     res.status(202).json(data);

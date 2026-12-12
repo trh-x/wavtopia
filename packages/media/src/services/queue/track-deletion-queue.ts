@@ -1,5 +1,11 @@
 import { Job, Worker } from "bullmq";
-import { config } from "@wavtopia/core-storage";
+import {
+  config,
+  lockTrackCharge,
+  runTransactionWithRetry,
+  transferReleasedCharges,
+  updateUserStorage,
+} from "@wavtopia/core-storage";
 import { deleteTrackFiles } from "../track-deletion";
 import { FileCleanupError } from "../storage/deletion";
 import {
@@ -72,7 +78,14 @@ export async function trackDeletionProcessor(job: Job<TrackDeletionJob>) {
         continue; // Skip metadata cleanup if any files failed
       }
 
-      await prisma.$transaction(async (tx) => {
+      await runTransactionWithRetry(prisma, async (tx) => {
+        // Lock the track while its charges are refunded, so that they can't
+        // change (e.g. by a charge being passed on to it) in the meantime
+        const charge = await lockTrackCharge(tx, track.id);
+        if (!charge) {
+          throw new Error(`Track ${track.id} not found`);
+        }
+
         // Delete organizational metadata sequentially
         console.log(`Cleaning up metadata for track ${track.id}`);
 
@@ -114,8 +127,30 @@ export async function trackDeletionProcessor(job: Job<TrackDeletionJob>) {
           },
         });
 
-        // Note that user storage has been preemptively updated when the track was marked for deletion,
-        // so we don't need to do anything about it here.
+        // Refund the owner for the track's audio. Audio that other tracks
+        // still use stays stored, so whatever this track paid for it passes
+        // on to one of them (other than tracks being deleted along with it).
+        if (charge.totalQuotaSeconds > 0) {
+          await updateUserStorage(
+            { userId: charge.userId, secondsChange: -charge.totalQuotaSeconds },
+            tx
+          );
+        }
+        const chargedStems = await tx.stem.findMany({
+          where: { trackId: track.id, quotaSeconds: { gt: 0 } },
+          select: {
+            id: true,
+            mp3Url: true,
+            flacUrl: true,
+            wavUrl: true,
+            quotaSeconds: true,
+          },
+        });
+        await transferReleasedCharges(
+          tx,
+          { stems: chargedStems, fullTracks: [charge] },
+          { excludeTrackIds: trackIds }
+        );
       });
 
       console.log(

@@ -19,6 +19,7 @@ import type { DeletedTrack } from "@/pages/Admin/DeletedTracks";
 export const NotificationType = {
   EARLY_ACCESS_REQUEST: "EARLY_ACCESS_REQUEST",
   STORAGE_QUOTA_WARNING: "STORAGE_QUOTA_WARNING",
+  STORAGE_CHARGE_TRANSFERRED: "STORAGE_CHARGE_TRANSFERRED",
 };
 
 const API_URL = "/api";

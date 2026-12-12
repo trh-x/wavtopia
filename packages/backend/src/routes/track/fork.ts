@@ -8,6 +8,8 @@ import {
   Stem,
   TrackStatus,
   isFileReferencedElsewhere,
+  runTransactionWithRetry,
+  transferReleasedCharges,
   updateUserStorage,
 } from "@wavtopia/core-storage";
 import { prisma } from "../../lib/prisma";
@@ -580,7 +582,7 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
     // to the fork). The refund and the files to delete come from the deleted
     // row, rather than the one read above, in case a stem replacement
     // finished in between.
-    const deletedStem = await prisma.$transaction(async (tx) => {
+    const deletedStem = await runTransactionWithRetry(prisma, async (tx) => {
       const deleted = await tx.stem.delete({
         where: { id: stemId },
       });
@@ -598,6 +600,10 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
           tx
         );
       }
+
+      // If other tracks still use the stem's audio, and this stem paid for
+      // it, the charge passes on to one of them
+      await transferReleasedCharges(tx, { stems: [deleted] });
 
       return deleted;
     });

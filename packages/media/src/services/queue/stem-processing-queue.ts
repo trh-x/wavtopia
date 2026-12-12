@@ -5,6 +5,9 @@ import { convertAudioToFormat } from "../audio-file-converter";
 import { deleteFile, getLocalFile, uploadFile } from "../storage";
 import {
   updateUserStorage,
+  transferReleasedCharges,
+  lockStemCharge,
+  runTransactionWithRetry,
   deleteLocalFile,
   config,
   AudioFileConversionStatus,
@@ -145,47 +148,62 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
     uploadedFiles.push(flacUrl);
     console.log(`FLAC uploaded for stem: ${stemId}`);
 
-    // The user is charged for the new audio, and refunded whatever they were
-    // charged for the previous audio (nothing, if it was shared with the
-    // upstream track of a fork, or if this is a new stem)
     const newSeconds = quotaSecondsFor(waveformResult.duration);
-    const prevSeconds = prevStem.quotaSeconds;
-    const secondsChange = newSeconds - prevSeconds;
 
     // Update the stem, the track's quota and the user's storage together
-    const notification = await prisma.$transaction(async (tx) => {
-      await tx.stem.update({
-        where: { id: stemId },
-        data: {
-          mp3Url,
-          wavSizeBytes: null,
-          mp3SizeBytes: mp3Buffer.length,
-          flacSizeBytes: flacBuffer.length,
-          waveformData: waveformResult.peaks,
-          duration: waveformResult.duration,
-          quotaSeconds: newSeconds,
-          isFlacSource: true,
-          wavUrl: null,
-          flacUrl,
-          // Reset conversion status and timestamps when file is processed
-          wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-          flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-          wavCreatedAt: null,
-          flacCreatedAt: new Date(),
-          wavLastRequestedAt: null,
-          flacLastRequestedAt: null,
-        },
-      });
+    const { notification, prevFiles } = await runTransactionWithRetry(
+      prisma,
+      async (tx) => {
+        // Read the stem's current charge and files with the row locked, as they
+        // may have changed since the job started (e.g. a charge passed on to it)
+        const prev = await lockStemCharge(tx, stemId);
+        if (!prev) {
+          throw new Error(`Stem ${stemId} was deleted during processing`);
+        }
 
-      if (secondsChange === 0) {
-        return undefined;
+        // The user is charged for the new audio, and refunded whatever they
+        // were charged for the previous audio (nothing, if it was shared with
+        // the upstream track of a fork, or if this is a new stem)
+        const secondsChange = newSeconds - prev.quotaSeconds;
+
+        await tx.stem.update({
+          where: { id: stemId },
+          data: {
+            mp3Url,
+            wavSizeBytes: null,
+            mp3SizeBytes: mp3Buffer.length,
+            flacSizeBytes: flacBuffer.length,
+            waveformData: waveformResult.peaks,
+            duration: waveformResult.duration,
+            quotaSeconds: newSeconds,
+            isFlacSource: true,
+            wavUrl: null,
+            flacUrl,
+            // Reset conversion status and timestamps when file is processed
+            wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+            flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+            wavCreatedAt: null,
+            flacCreatedAt: new Date(),
+            wavLastRequestedAt: null,
+            flacLastRequestedAt: null,
+          },
+        });
+
+        // If other tracks still use the previous audio, the one that paid for
+        // it passes its charge on to one of them
+        await transferReleasedCharges(tx, { stems: [prev] });
+
+        const prevFiles = [prev.mp3Url, prev.flacUrl, prev.wavUrl];
+        if (secondsChange === 0) {
+          return { notification: undefined, prevFiles };
+        }
+
+        await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
+
+        const result = await updateUserStorage({ userId, secondsChange }, tx);
+        return { notification: result.notification, prevFiles };
       }
-
-      await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
-
-      const result = await updateUserStorage({ userId, secondsChange }, tx);
-      return result.notification;
-    });
+    );
 
     console.log(`Database update completed for stem: ${stemId}`);
 
@@ -197,11 +215,7 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
 
     // Delete the stem's previous files, unless another track or stem (e.g.
     // the upstream track of a fork, or a fork of this track) still uses them
-    await deleteUnreferencedFiles([
-      prevStem.mp3Url,
-      prevStem.flacUrl,
-      prevStem.wavUrl,
-    ]);
+    await deleteUnreferencedFiles(prevFiles);
 
     // Delete the local file only after successful processing
     try {
