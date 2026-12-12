@@ -5,6 +5,9 @@ HOST="localhost"
 PORT="3001"
 TIMEFRAME_VALUE=""
 TIMEFRAME_UNIT="days"
+# The media service's shared token, required when it has one configured
+# (always, in production). Taken from the environment, or --token.
+TOKEN="${MEDIA_SERVICE_TOKEN:-}"
 
 # Help message
 show_help() {
@@ -16,6 +19,7 @@ show_help() {
     echo "  -p, --port      Port number (default: 3001)"
     echo "  -t, --time      Time value for cleanup threshold"
     echo "  -u, --unit      Time unit (days|hours|minutes|seconds) (default: days)"
+    echo "  --token         Media service token (default: \$MEDIA_SERVICE_TOKEN)"
     echo "  --help          Show this help message"
     echo ""
     echo "Example:"
@@ -51,6 +55,10 @@ while [[ $# -gt 0 ]]; do
             fi
             shift 2
             ;;
+        --token)
+            TOKEN="$2"
+            shift 2
+            ;;
         --help)
             show_help
             exit 0
@@ -75,21 +83,30 @@ else
     BODY="{}"
 fi
 
-# Make the request
-response=$(curl -s -X POST "${URL}" \
-    -H "Content-Type: application/json" \
-    -d "$BODY")
+CURL_ARGS=(-s -X POST "${URL}" -H "Content-Type: application/json" -d "$BODY")
+if [ -n "$TOKEN" ]; then
+    CURL_ARGS+=(-H "Authorization: Bearer ${TOKEN}")
+fi
 
-# Check if curl command was successful
-if [ $? -eq 0 ]; then
-    echo "Response:"
-    if command -v jq >/dev/null 2>&1; then
-        echo "${response}" | jq '.'
-    else
-        echo "${response}"
-        echo "Note: Install 'jq' for prettier JSON output"
-    fi
-else
+# Make the request, appending the HTTP status on its own line
+if ! output=$(curl "${CURL_ARGS[@]}" -w $'\n%{http_code}'); then
     echo "Error: Failed to connect to ${URL}"
+    exit 1
+fi
+status="${output##*$'\n'}"
+response="${output%$'\n'*}"
+
+echo "Response (HTTP ${status}):"
+if command -v jq >/dev/null 2>&1; then
+    echo "${response}" | jq '.' 2>/dev/null || echo "${response}"
+else
+    echo "${response}"
+    echo "Note: Install 'jq' for prettier JSON output"
+fi
+
+if [[ ! "$status" =~ ^2 ]]; then
+    if [ "$status" = "401" ]; then
+        echo "Error: The media service refused the token. Set MEDIA_SERVICE_TOKEN or pass --token."
+    fi
     exit 1
 fi 

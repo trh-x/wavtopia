@@ -77,7 +77,12 @@ Options:
 - `-p, --port`: Port number (default: 3001)
 - `-t, --time`: Time value for cleanup threshold
 - `-u, --unit`: Time unit (days|hours|minutes|seconds) (default: days)
+- `--token`: Media service token (default: `$MEDIA_SERVICE_TOKEN`). Required
+  when the service has a token configured, as it always does in production.
 - `--help`: Show help message
+
+The script exits with an error if the request fails, including when the token
+is refused.
 
 Examples:
 

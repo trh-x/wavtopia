@@ -1,5 +1,5 @@
 import request from "supertest";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SourceFormat, TrackEventType } from "@wavtopia/core-storage";
 import { createApp } from "../../src/app";
 import { prisma } from "../../src/lib/prisma";
@@ -251,6 +251,25 @@ describe("audio conversion", () => {
       .query({ format: "wav" });
     expect(res.status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns 502, not 401, when the media service refuses the backend's token", async () => {
+    const user = await createUser();
+    const track = await createTrack(user, { isPublic: true });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mockMediaService(() =>
+      Response.json(
+        { status: "error", message: "Invalid service token" },
+        { status: 401 }
+      )
+    );
+
+    // A 401 would make the frontend log the user out
+    const res = await request(app)
+      .post(`/api/track/${track.id}/convert-audio`)
+      .set(authHeader(user))
+      .send({ type: "full", format: "wav" });
+    expect(res.status).toBe(502);
   });
 
   it("returns 502 when the media service is unreachable or returns non-JSON", async () => {

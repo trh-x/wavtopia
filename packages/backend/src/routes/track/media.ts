@@ -48,6 +48,18 @@ async function relayMediaServiceResponse(
     throw new AppError(502, "Media service unavailable");
   }
 
+  // The media service only refuses the backend itself (e.g. a wrong service
+  // token). Relaying that 401/403 would make the client think its own login
+  // had been rejected, and log the user out.
+  if (response.status === 401 || response.status === 403) {
+    console.error(
+      "Media service refused the backend's request:",
+      response.status,
+      await response.text().catch(() => "")
+    );
+    throw new AppError(502, "Media service unavailable");
+  }
+
   const data = await response.json().catch(() => undefined);
   if (data === undefined) {
     throw new AppError(502, "Invalid response from media service");

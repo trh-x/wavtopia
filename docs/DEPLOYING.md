@@ -52,7 +52,8 @@ to start without these. Set them in `.env.docker` and run
   keep it, as changing it logs everyone out.
 - `MEDIA_SERVICE_TOKEN`: a shared secret the backend sends to the media
   service with every request. The script gives both services the same value.
-  Generate it with `openssl rand -hex 32`.
+  Generate it with `openssl rand -hex 32`. `packages/media/scripts/trigger-cleanup.sh`
+  also needs it, from the environment or `--token`.
 
 Both services must also use the same `UPLOAD_DIR` (default `/tmp/uploads`),
 as the media service only reads uploads from that directory. The default
@@ -67,10 +68,12 @@ set by `TRUST_PROXY`. The default (`loopback, linklocal, uniquelocal`) trusts
 nginx on the same host, including through Docker's published ports, where the
 backend sees Docker's bridge gateway address.
 
-This is only safe while the backend port is reachable from the host alone, as
-`docker-compose.yml` sets up by binding it to `127.0.0.1`. If the backend is
-reachable from a private network, clients on it could fake their IP. In that
-case set `TRUST_PROXY` to the proxy's exact address.
+This assumes the backend port is reachable from the host alone, as
+`docker-compose.yml` sets up by binding it to `127.0.0.1`. Clients whose own
+address is private can still fake their IP, as Express trusts them like a
+proxy. That includes users on the same LAN as the server, even through nginx.
+The only effect is on anonymous play rate limits. To rule it out, set
+`TRUST_PROXY` to the proxy's exact address, e.g. Docker's bridge gateway.
 
 ## Media service port
 
