@@ -490,20 +490,31 @@ deploy_prod() {
     until DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" exec -T postgres pg_isready -q; do
         attempts=$((attempts + 1))
         if [ "$attempts" -ge 30 ]; then
-            echo "Error: Database did not become ready in time. The running services have not been changed."
+            echo "Error: Database did not become ready in time. The backend and media services have not been changed."
             docker context use default
             exit 1
         fi
         sleep 2
     done
 
+    # Stop the old backend and media service before migrating, so that they
+    # don't write to the database in between the migration and the new code
+    # starting (e.g. a stem charged by the old code would be recorded without
+    # the columns the new code relies on). They shut down gracefully, letting
+    # in-progress jobs finish; any job still running at the timeout is retried
+    # by the new media service.
+    echo "Stopping backend and media services..."
+    debug_log "Stopping backend and media services"
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" stop -t 120 backend media
+
     # Run database migrations with the new backend image, before the new
-    # services start. If they fail, the previous services keep running.
+    # services start. If they fail, restart the previous services.
     echo "Running database migrations..."
     debug_log "Executing database migrations"
-    if ! DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" run --rm \
+    if ! DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" run --rm --no-deps \
       backend sh -c "cd /app/node_modules/@wavtopia/core-storage && npm run migrate:deploy"; then
-        echo "Error: Database migrations failed. The new services have not been started."
+        echo "Error: Database migrations failed. Restarting the previous services; the new ones have not been started."
+        DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" start backend media
         docker context use default
         exit 1
     fi

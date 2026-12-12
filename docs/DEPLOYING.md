@@ -12,12 +12,17 @@ makes those queries fail.
 images it:
 
 1. starts only the database and waits until it is ready,
-2. runs `migrate:deploy` using the new backend image (which contains the new
+2. stops the old backend and media service (waiting up to two minutes for
+   in-progress jobs to finish; the new media service retries any that don't),
+   so that nothing writes to the database between the migration and the new
+   code starting,
+3. runs `migrate:deploy` using the new backend image (which contains the new
    migrations),
-3. only then starts the new services.
+4. only then starts the new services.
 
-If the migrations fail, the deploy stops and the previous services keep
-running. Running `migrate:deploy` again is harmless: it only applies
+The backend and media service are therefore briefly unavailable during a
+deploy. If the migrations fail, the deploy stops and restarts the previous
+services. Running `migrate:deploy` again is harmless: it only applies
 migrations that haven't already been applied.
 
 If you deploy some other way, apply the migrations yourself first, e.g. for a

@@ -575,35 +575,41 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
       throw new AppError(400, "Cannot delete the last stem from a track");
     }
 
-    // Refund whatever the user was charged for the stem's audio (nothing, if
-    // it was copied from the upstream track rather than uploaded to the fork)
-    const refundSeconds = stem.quotaSeconds;
-
-    // Delete the stem, and update the track's and the user's quota
-    await prisma.$transaction(async (tx) => {
-      await tx.stem.delete({
+    // Delete the stem, and refund whatever the user was charged for its audio
+    // (nothing, if it was copied from the upstream track rather than uploaded
+    // to the fork). The refund and the files to delete come from the deleted
+    // row, rather than the one read above, in case a stem replacement
+    // finished in between.
+    const deletedStem = await prisma.$transaction(async (tx) => {
+      const deleted = await tx.stem.delete({
         where: { id: stemId },
       });
 
-      if (refundSeconds > 0) {
+      if (deleted.quotaSeconds > 0) {
         await tx.track.update({
           where: { id: track.id },
-          data: { totalQuotaSeconds: { decrement: refundSeconds } },
+          data: { totalQuotaSeconds: { decrement: deleted.quotaSeconds } },
         });
         await updateUserStorage(
           {
             userId: req.user!.id,
-            secondsChange: -refundSeconds,
+            secondsChange: -deleted.quotaSeconds,
           },
           tx
         );
       }
+
+      return deleted;
     });
 
     // Delete the stem's files, unless another track or stem (e.g. the
     // upstream track, or a fork of this track) still uses them
     const urls = [
-      ...new Set([stem.mp3Url, stem.flacUrl, stem.wavUrl].filter(Boolean)),
+      ...new Set(
+        [deletedStem.mp3Url, deletedStem.flacUrl, deletedStem.wavUrl].filter(
+          Boolean
+        )
+      ),
     ] as string[];
     for (const url of urls) {
       try {
