@@ -475,21 +475,43 @@ deploy_prod() {
     docker pull "${REGISTRY_PREFIX}wavtopia-media:latest"
     docker pull "${REGISTRY_PREFIX}wavtopia-backend:latest"
     
-    # Deploy services first to ensure database is running
-    debug_log "Starting production services"
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production pull
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production up -d
-    
-    # Wait a moment for the database to be ready
+    local compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production)
+
+    debug_log "Pulling production service images"
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" pull
+
+    # Start (only) the database, so that migrations can run before the new
+    # code does: the new backend and media service may rely on schema changes
+    debug_log "Starting database"
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" up -d postgres
+
     echo "Waiting for database to be ready..."
-    sleep 5
-    
-    # Run database migrations in production
+    local attempts=0
+    until DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" exec -T postgres pg_isready -q; do
+        attempts=$((attempts + 1))
+        if [ "$attempts" -ge 30 ]; then
+            echo "Error: Database did not become ready in time. The running services have not been changed."
+            docker context use default
+            exit 1
+        fi
+        sleep 2
+    done
+
+    # Run database migrations with the new backend image, before the new
+    # services start. If they fail, the previous services keep running.
     echo "Running database migrations..."
     debug_log "Executing database migrations"
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production run --rm \
-      backend sh -c "cd /app/node_modules/@wavtopia/core-storage && npm run migrate:deploy"
-    
+    if ! DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" run --rm \
+      backend sh -c "cd /app/node_modules/@wavtopia/core-storage && npm run migrate:deploy"; then
+        echo "Error: Database migrations failed. The new services have not been started."
+        docker context use default
+        exit 1
+    fi
+
+    # Start the new services
+    debug_log "Starting production services"
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" up -d
+
     # Switch back to default context
     docker context use default
     debug_log "Switched back to default context"
