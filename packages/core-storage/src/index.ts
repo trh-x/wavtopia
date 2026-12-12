@@ -11,6 +11,7 @@ export {
   normalizeFilePath,
 } from "./services/local-storage";
 export { createNotification } from "./services/notifications";
+export { isFileReferencedElsewhere } from "./services/file-references";
 export {
   checkUserHasCapacity,
   updateUserStorage,

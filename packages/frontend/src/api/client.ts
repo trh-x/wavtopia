@@ -404,7 +404,7 @@ export const api = {
             id: string;
             username: string;
           };
-        };
+        } | null; // null when the original is private, unshared or deleted
         forks: Array<{
           id: string;
           title: string;

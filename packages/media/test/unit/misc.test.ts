@@ -17,8 +17,10 @@ import {
   retryableDeleteFile,
 } from "../../src/services/storage/deletion";
 import { getThresholdDate } from "../../src/services/queue/file-cleanup-queue";
-import { calculateTotalQuotaSeconds } from "../../src/services/queue/common";
-import { getOwnedStemFiles } from "../../src/services/queue/stem-processing-queue";
+import {
+  calculateTotalQuotaSeconds,
+  quotaSecondsFor,
+} from "../../src/services/queue/common";
 import { isUploadFileUrl } from "../../src/routes/media";
 import {
   getAudioFileConversionJobId,
@@ -101,28 +103,31 @@ describe("getThresholdDate", () => {
   });
 });
 
-describe("calculateTotalQuotaSeconds", () => {
-  it("adds the track and stem durations and rounds up to an integer", () => {
-    expect(calculateTotalQuotaSeconds(120.2, [60.1, 59.5])).toBe(240);
-    expect(Number.isInteger(calculateTotalQuotaSeconds(0.1, []))).toBe(true);
-    expect(calculateTotalQuotaSeconds(0, [])).toBe(0);
+describe("quotaSecondsFor", () => {
+  it("rounds a duration up to whole seconds", () => {
+    expect(quotaSecondsFor(59.1)).toBe(60);
+    expect(quotaSecondsFor(60)).toBe(60);
+    expect(quotaSecondsFor(0)).toBe(0);
+    expect(quotaSecondsFor(null)).toBe(0);
+    expect(quotaSecondsFor(undefined)).toBe(0);
   });
 });
 
-describe("getOwnedStemFiles", () => {
-  it("returns all files when there's no upstream stem", () => {
-    expect(
-      getOwnedStemFiles({ mp3Url: "a.mp3", flacUrl: "a.flac", wavUrl: null })
-    ).toEqual(["a.mp3", "a.flac"]);
+describe("calculateTotalQuotaSeconds", () => {
+  it("adds the track and stem charges, each rounded up to an integer", () => {
+    expect(calculateTotalQuotaSeconds(120.2, [60.1, 59.5])).toBe(
+      121 + 61 + 60
+    );
+    expect(calculateTotalQuotaSeconds(0.1, [])).toBe(1);
+    expect(calculateTotalQuotaSeconds(0, [])).toBe(0);
   });
 
-  it("excludes files shared with the upstream stem", () => {
-    expect(
-      getOwnedStemFiles(
-        { mp3Url: "a.mp3", flacUrl: "mine.flac", wavUrl: null },
-        { mp3Url: "a.mp3", flacUrl: "a.flac", wavUrl: null }
-      )
-    ).toEqual(["mine.flac"]);
+  it("equals the full track charge plus the stem charges", () => {
+    const stems = [10.2, 20.7, 0.4];
+    expect(calculateTotalQuotaSeconds(31.3, stems)).toBe(
+      quotaSecondsFor(31.3) +
+        stems.reduce((acc, d) => acc + quotaSecondsFor(d), 0)
+    );
   });
 });
 

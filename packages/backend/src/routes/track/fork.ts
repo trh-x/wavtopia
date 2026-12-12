@@ -7,6 +7,7 @@ import {
   Role,
   Stem,
   TrackStatus,
+  isFileReferencedElsewhere,
   updateUserStorage,
 } from "@wavtopia/core-storage";
 import { prisma } from "../../lib/prisma";
@@ -574,43 +575,9 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
       throw new AppError(400, "Cannot delete the last stem from a track");
     }
 
-    // TODO: DRY this with stemProcessingProcessor, fullTrackReplacementProcessor
-    // Delete the stem's files, but only if they are not referenced by the upstream stem
-    let upstreamStem: Stem | undefined;
-    if (track.forkedFromId) {
-      const upstreamTrack = await prisma.track.findUnique({
-        where: { id: track.forkedFromId },
-        include: { stems: true },
-      });
-      upstreamStem = upstreamTrack?.stems.find((s) => s.index === stem.index);
-    }
-    let ownsStemFiles = false;
-    for (const [url, upstreamUrl] of [
-      [stem.mp3Url, upstreamStem?.mp3Url],
-      [stem.flacUrl, upstreamStem?.flacUrl],
-      [stem.wavUrl, upstreamStem?.wavUrl],
-    ]) {
-      if (url && url !== upstreamUrl) {
-        ownsStemFiles = true;
-        try {
-          await deleteFile(url);
-        } catch (error) {
-          console.error(
-            `Error deleting stem audio file ${url} for stem ${stemId}:`,
-            error
-          );
-        }
-      }
-    }
-
-    // Only refund quota for stem audio the user uploaded (and was charged for).
-    // Stems shared with the upstream track were never charged to this user.
-    // Quota is charged in whole seconds (see the media service), so the
-    // refund is too.
-    // TODO: Forks of forks can share files with tracks other than the
-    // immediate upstream track.
-    const refundSeconds =
-      ownsStemFiles && stem.duration ? Math.ceil(stem.duration) : 0;
+    // Refund whatever the user was charged for the stem's audio (nothing, if
+    // it was copied from the upstream track rather than uploaded to the fork)
+    const refundSeconds = stem.quotaSeconds;
 
     // Delete the stem, and update the track's and the user's quota
     await prisma.$transaction(async (tx) => {
@@ -632,6 +599,24 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
         );
       }
     });
+
+    // Delete the stem's files, unless another track or stem (e.g. the
+    // upstream track, or a fork of this track) still uses them
+    const urls = [
+      ...new Set([stem.mp3Url, stem.flacUrl, stem.wavUrl].filter(Boolean)),
+    ] as string[];
+    for (const url of urls) {
+      try {
+        if (!(await isFileReferencedElsewhere(prisma, url))) {
+          await deleteFile(url);
+        }
+      } catch (error) {
+        console.error(
+          `Error deleting stem audio file ${url} for stem ${stemId}:`,
+          error
+        );
+      }
+    }
 
     // Queue track regeneration after stem deletion
     const mediaServiceUrl = config.services.mediaServiceUrl;

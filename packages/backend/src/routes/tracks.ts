@@ -384,19 +384,22 @@ router.delete("/", async (req, res, next) => {
 
     // Update tracks status to PENDING_DELETION. Only ACTIVE tracks are updated,
     // so that a concurrent delete can't queue (and refund) the same track twice.
-    const marked = await prisma.track.updateMany({
-      where: { id: { in: trackIds }, status: TrackStatus.ACTIVE },
-      data: { status: TrackStatus.PENDING_DELETION },
-    });
-
-    if (marked.count !== trackIds.length) {
-      // Another request got there first; put back the ones we did mark.
-      await prisma.track.updateMany({
-        where: { id: { in: trackIds }, status: TrackStatus.PENDING_DELETION },
-        data: { status: TrackStatus.ACTIVE },
+    // If any track isn't ACTIVE, another request got there first: throwing
+    // rolls back the transaction, which undoes only this request's changes
+    // (not the tracks the other request marked).
+    await prisma.$transaction(async (tx) => {
+      const marked = await tx.track.updateMany({
+        where: { id: { in: trackIds }, status: TrackStatus.ACTIVE },
+        data: { status: TrackStatus.PENDING_DELETION },
       });
-      throw new AppError(409, "One or more tracks are already being deleted");
-    }
+
+      if (marked.count !== trackIds.length) {
+        throw new AppError(
+          409,
+          "One or more tracks are already being deleted"
+        );
+      }
+    });
 
     // Queue tracks for deletion via media service
     let response: globalThis.Response | undefined;

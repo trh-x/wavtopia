@@ -2,6 +2,7 @@ export { DEFAULT_URL_EXPIRY_SECONDS, StorageService, buildAttachmentContentDispo
 export { PrismaService } from "./services/prisma";
 export { deleteLocalFile, ensureDirectoryExists, normalizeFilePath, } from "./services/local-storage";
 export { createNotification } from "./services/notifications";
+export { isFileReferencedElsewhere } from "./services/file-references";
 export { checkUserHasCapacity, updateUserStorage, type UpdateStorageParams, type StorageUpdateResult, } from "./services/user-storage";
 export { config, type StorageConfig, type DatabaseConfig, type RedisConfig, type SharedConfig, } from "./config";
 export { Prisma, User, Role, SourceFormat, TrackStatus, InviteCode, FeatureFlag, Notification, NotificationType, AudioFileConversionStatus, DatePrecision, License, LicenseType, TrackEventType, PlaybackSource, AudioFormat, TrackEvent, UserTrackActivity, } from ".prisma/client";

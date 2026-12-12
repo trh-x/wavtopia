@@ -2,7 +2,7 @@ import { Job, Worker } from "bullmq";
 import { convertWAVToMP3 } from "../mp3-converter";
 import { generateWaveformData } from "../waveform";
 import { convertAudioToFormat } from "../audio-file-converter";
-import { uploadFile, getObject, deleteFile } from "../storage";
+import { uploadFile, getObject } from "../storage";
 import {
   AudioFileConversionStatus,
   config,
@@ -15,7 +15,9 @@ import {
   setupQueueMonitoring,
   standardJobOptions,
   incrementTrackQuotaSeconds,
+  quotaSecondsFor,
 } from "./common";
+import { deleteUnreferencedFiles } from "../storage/references";
 import { readFile } from "fs/promises";
 import { convertMp3ToWav, mixStemsToFullTrack } from "../audio-mixer";
 
@@ -205,26 +207,11 @@ export async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>)
 
     console.log("All full track formats uploaded successfully");
 
-    // Forks share their files with the upstream track until they're replaced,
-    // so the upstream track's files must never be deleted
-    const upstreamTrack = track.forkedFromId
-      ? await prisma.track.findUnique({ where: { id: track.forkedFromId } })
-      : null;
-    const prevOwnedFiles = (
-      [
-        [track.fullTrackWavUrl, upstreamTrack?.fullTrackWavUrl],
-        [track.fullTrackMp3Url, upstreamTrack?.fullTrackMp3Url],
-        [track.fullTrackFlacUrl, upstreamTrack?.fullTrackFlacUrl],
-      ] as const
-    )
-      .filter(([url, upstreamUrl]) => url && url !== upstreamUrl)
-      .map(([url]) => url as string);
-
     // The regenerated full track belongs to this track's owner, who is
-    // refunded for the previous full track only if it was theirs
-    const newSeconds = Math.ceil(waveformResult.duration);
-    const prevSeconds =
-      prevOwnedFiles.length > 0 ? Math.ceil(track.duration ?? 0) : 0;
+    // refunded whatever they were charged for the previous full track
+    // (nothing, if it was shared with the upstream track of a fork)
+    const newSeconds = quotaSecondsFor(waveformResult.duration);
+    const prevSeconds = track.fullTrackQuotaSeconds;
     const secondsChange = newSeconds - prevSeconds;
 
     // Update the track in the database with new files
@@ -238,6 +225,7 @@ export async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>)
           isFlacSource: true,
           waveformData: waveformResult.peaks,
           duration: waveformResult.duration,
+          fullTrackQuotaSeconds: newSeconds,
           mp3SizeBytes: mp3Buffer.length,
           wavSizeBytes: null,
           flacSizeBytes: flacBuffer.length,
@@ -257,17 +245,13 @@ export async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>)
       }
     });
 
-    // Delete the previous full track audio files
-    for (const url of prevOwnedFiles) {
-      try {
-        await deleteFile(url);
-      } catch (error) {
-        console.error(
-          `Error deleting previous full track audio file ${url}:`,
-          error
-        );
-      }
-    }
+    // Delete the previous full track audio files, unless another track (e.g.
+    // the upstream track of a fork, or a fork of this track) still uses them
+    await deleteUnreferencedFiles([
+      track.fullTrackWavUrl,
+      track.fullTrackMp3Url,
+      track.fullTrackFlacUrl,
+    ]);
 
     console.log(`Track regeneration completed for: ${trackId}`);
 

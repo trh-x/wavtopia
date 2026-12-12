@@ -345,7 +345,11 @@ describe("DELETE /api/track/:id/stem/:stemId", () => {
     await createStem(source);
     const fork = await createFork(source, forker, { totalQuotaSeconds: 40 });
     await createStem(fork, { index: 0 });
-    const ownStem = await createStem(fork, { index: 1, duration: 39.2 });
+    const ownStem = await createStem(fork, {
+      index: 1,
+      duration: 39.2,
+      quotaSeconds: 40,
+    });
     const fetchMock = mockMediaService();
 
     const res = await request(app)
@@ -365,6 +369,67 @@ describe("DELETE /api/track/:id/stem/:stemId", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       "http://media.test/api/media/regenerate-track"
     );
+  });
+
+  it("does not refund quota for a shared stem that was converted to WAV on the fork", async () => {
+    const owner = await createUser();
+    const forker = await createUser({ currentUsedQuotaSeconds: 100 });
+    const source = await createTrack(owner, { isPublic: true });
+    const upstreamStem = await createStem(source, { duration: 60 });
+    await createStem(source, { index: 1 });
+    const fork = await createFork(source, forker);
+    // The fork's copy of the stem has its own WAV, from a conversion
+    const forkStem = await createStem(fork, {
+      index: upstreamStem.index,
+      mp3Url: upstreamStem.mp3Url,
+      wavUrl: "stems/fork-conversion.wav",
+      duration: 60,
+    });
+    await createStem(fork, { index: 1 });
+    mockMediaService();
+
+    const res = await request(app)
+      .delete(`/api/track/${fork.id}/stem/${forkStem.id}`)
+      .set(authHeader(forker));
+
+    expect(res.status).toBe(200);
+    // The fork's own WAV is deleted, but the shared MP3 is kept
+    expect(fakeStorage.deleted).toEqual(["stems/fork-conversion.wav"]);
+    expect(
+      (await prisma.user.findUniqueOrThrow({ where: { id: forker.id } }))
+        .currentUsedQuotaSeconds
+    ).toBe(100);
+  });
+
+  it("keeps files that a fork of the track still uses", async () => {
+    const owner = await createUser({ currentUsedQuotaSeconds: 100 });
+    const source = await createTrack(owner, { isPublic: true });
+    await createStem(source, { index: 0 });
+    const fork = await createFork(source, owner, { totalQuotaSeconds: 40 });
+    await createStem(fork, { index: 0 });
+    const ownStem = await createStem(fork, {
+      index: 1,
+      duration: 40,
+      quotaSeconds: 40,
+    });
+    // Someone forked the fork, copying the stem
+    const forker = await createUser();
+    const forkOfFork = await createFork(fork, forker);
+    await createStem(forkOfFork, { index: 1, mp3Url: ownStem.mp3Url });
+    mockMediaService();
+
+    const res = await request(app)
+      .delete(`/api/track/${fork.id}/stem/${ownStem.id}`)
+      .set(authHeader(owner));
+
+    expect(res.status).toBe(200);
+    expect(fakeStorage.deleted).toEqual([]);
+    // The owner was charged for the stem, so is refunded even though the
+    // file lives on in the fork of the fork
+    expect(
+      (await prisma.user.findUniqueOrThrow({ where: { id: owner.id } }))
+        .currentUsedQuotaSeconds
+    ).toBe(60);
   });
 
   it("refuses to delete the last stem", async () => {

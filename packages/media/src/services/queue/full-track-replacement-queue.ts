@@ -2,7 +2,6 @@ import { Job, Worker } from "bullmq";
 import {
   AudioFileConversionStatus,
   NotificationType,
-  Track,
   createNotification,
   deleteLocalFile,
 } from "@wavtopia/core-storage";
@@ -12,7 +11,9 @@ import {
   setupQueueMonitoring,
   standardJobOptions,
   incrementTrackQuotaSeconds,
+  quotaSecondsFor,
 } from "./common";
+import { deleteUnreferencedFiles } from "../storage/references";
 import { uploadFile, getLocalFile, deleteFile } from "../storage";
 import { convertWAVToMP3 } from "../mp3-converter";
 import { generateWaveformData } from "../waveform";
@@ -164,33 +165,11 @@ export async function fullTrackReplacementProcessor(
     const waveformResult = await generateWaveformData(wavBuffer);
     console.log("Generated waveform data");
 
-    // Find which of the previous files belonged to this track (rather than
-    // being shared with the upstream track of a fork)
-    let upstreamTrack: Pick<
-      Track,
-      "originalUrl" | "fullTrackMp3Url" | "fullTrackWavUrl" | "fullTrackFlacUrl"
-    > | null = null;
-    if (track.forkedFromId) {
-      upstreamTrack = await prisma.track.findUnique({
-        where: { id: track.forkedFromId },
-      });
-    }
-    const prevOwnedFiles = (
-      [
-        [track.originalUrl, upstreamTrack?.originalUrl],
-        [track.fullTrackMp3Url, upstreamTrack?.fullTrackMp3Url],
-        [track.fullTrackWavUrl, upstreamTrack?.fullTrackWavUrl],
-        [track.fullTrackFlacUrl, upstreamTrack?.fullTrackFlacUrl],
-      ] as const
-    )
-      .filter(([url, upstreamUrl]) => url && url !== upstreamUrl)
-      .map(([url]) => url as string);
-
-    // The user is charged for the new audio, and refunded for the previous
-    // audio only if it was theirs (shared upstream audio was never charged)
-    const newSeconds = Math.ceil(waveformResult.duration);
-    const prevSeconds =
-      prevOwnedFiles.length > 0 ? Math.ceil(track.duration ?? 0) : 0;
+    // The user is charged for the new audio, and refunded whatever they were
+    // charged for the previous full track (nothing, if it was shared with the
+    // upstream track of a fork)
+    const newSeconds = quotaSecondsFor(waveformResult.duration);
+    const prevSeconds = track.fullTrackQuotaSeconds;
     const secondsChange = newSeconds - prevSeconds;
 
     if (!(await checkUserHasCapacity({ user, secondsChange }, prisma))) {
@@ -261,6 +240,7 @@ export async function fullTrackReplacementProcessor(
           isFlacSource: true,
           waveformData: waveformResult.peaks,
           duration: waveformResult.duration,
+          fullTrackQuotaSeconds: newSeconds,
           // Reset conversion status and timestamps when file is processed
           wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
           flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
@@ -288,15 +268,14 @@ export async function fullTrackReplacementProcessor(
       );
     }
 
-    // TODO: DRY this with stemProcessingProcessor, /:id/stem/:stemId route handler
-    // Delete the previous audio files, but only if they are not referenced by the upstream track
-    for (const url of prevOwnedFiles) {
-      try {
-        await deleteFile(url);
-      } catch (error) {
-        console.error(`Failed to delete file ${url}:`, error);
-      }
-    }
+    // Delete the previous audio files, unless another track or stem (e.g. the
+    // upstream track of a fork, or a fork of this track) still uses them
+    await deleteUnreferencedFiles([
+      track.originalUrl,
+      track.fullTrackMp3Url,
+      track.fullTrackWavUrl,
+      track.fullTrackFlacUrl,
+    ]);
 
     try {
       await deleteLocalFile(audioFileUrl);

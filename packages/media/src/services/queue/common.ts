@@ -35,15 +35,26 @@ export function setupQueueMonitoring<T>(queue: Queue<T>, name: string): void {
 }
 
 /**
- * The quota charged for a track: the total duration of the full track and its
- * stems, rounded up to whole seconds (totalQuotaSeconds is an integer column).
+ * The quota charged for a piece of audio: its duration rounded up to whole
+ * seconds (the quota columns are integers).
+ */
+export function quotaSecondsFor(duration: number | null | undefined): number {
+  return Math.ceil(duration ?? 0);
+}
+
+/**
+ * The quota charged for a track: the sum of the charges for the full track and
+ * each of its stems, so that totalQuotaSeconds always equals
+ * fullTrackQuotaSeconds plus the stems' quotaSeconds.
  */
 export function calculateTotalQuotaSeconds(
   trackDuration: number,
   stemDurations: number[]
 ): number {
-  const total = stemDurations.reduce((acc, d) => acc + d, trackDuration);
-  return Math.ceil(total);
+  return stemDurations.reduce(
+    (acc, d) => acc + quotaSecondsFor(d),
+    quotaSecondsFor(trackDuration)
+  );
 }
 
 /**

@@ -10,6 +10,7 @@ import {
   setupQueueMonitoring,
   standardJobOptions,
   calculateTotalQuotaSeconds,
+  quotaSecondsFor,
 } from "./common";
 import { uploadFile, getLocalFile, deleteFile } from "../storage";
 import { convertWAVToMP3 } from "../mp3-converter";
@@ -239,6 +240,7 @@ export async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
       flacSizeBytes: number;
       waveformData: number[];
       duration: number;
+      quotaSeconds: number;
     }[] = [];
 
     if (stemFiles.length > 0) {
@@ -317,6 +319,7 @@ export async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
             flacSizeBytes: stemFlacBuffer.length,
             waveformData: stemWaveformResult.peaks,
             duration: stemWaveformResult.duration,
+            quotaSeconds: quotaSecondsFor(stemWaveformResult.duration),
           });
 
           console.log(`Stem ${stemFile.metadata.name} processed successfully`);
@@ -350,6 +353,7 @@ export async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
           waveformData: waveformResult.peaks,
           duration: waveformResult.duration,
           totalQuotaSeconds,
+          fullTrackQuotaSeconds: quotaSecondsFor(waveformResult.duration),
           stems: {
             create: processedStems,
           },

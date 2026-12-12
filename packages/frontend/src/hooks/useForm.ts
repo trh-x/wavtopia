@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 
 export type ValidationRule<T> = {
   validate: (value: T[keyof T], values: T) => boolean;
@@ -23,6 +23,9 @@ export function useForm<T extends object>({
   onSubmit,
 }: UseFormOptions<T>) {
   const [values, setValues] = useState<T>(initialValues);
+  // Latest values, updated synchronously so that several handleChange calls in
+  // the same event build on each other rather than on the render-time values
+  const valuesRef = useRef<T>(values);
   const [errors, setErrors] = useState<Partial<Record<keyof T, string>>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -65,7 +68,8 @@ export function useForm<T extends object>({
 
   const handleChange = useCallback(
     (name: keyof T, value: T[keyof T]) => {
-      const newValues = { ...values, [name]: value };
+      const newValues = { ...valuesRef.current, [name]: value };
+      valuesRef.current = newValues;
       setValues(newValues);
 
       // Re-validate the changed field, and any other field that already has
@@ -84,7 +88,7 @@ export function useForm<T extends object>({
         return next;
       });
     },
-    [values, getFieldError]
+    [getFieldError]
   );
 
   const handleSubmit = useCallback(

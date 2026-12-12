@@ -15,6 +15,7 @@ import {
   setupQueueMonitoring,
   standardJobOptions,
   calculateTotalQuotaSeconds,
+  quotaSecondsFor,
 } from "./common";
 
 interface TrackConversionJob {
@@ -266,8 +267,12 @@ export async function trackConversionProcessor(job: Job<TrackConversionJob>) {
           coverArt: coverArtUrl,
           mp3SizeBytes,
           totalQuotaSeconds,
+          fullTrackQuotaSeconds: quotaSecondsFor(duration),
           stems: {
-            create: stemUploads,
+            create: stemUploads.map((stem) => ({
+              ...stem,
+              quotaSeconds: quotaSecondsFor(stem.duration),
+            })),
           },
         },
       });

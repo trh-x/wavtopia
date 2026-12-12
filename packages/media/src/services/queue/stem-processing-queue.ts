@@ -9,7 +9,6 @@ import {
   config,
   AudioFileConversionStatus,
   SourceFormat,
-  Stem,
 } from "@wavtopia/core-storage";
 import {
   createQueue,
@@ -17,7 +16,9 @@ import {
   setupQueueMonitoring,
   standardJobOptions,
   incrementTrackQuotaSeconds,
+  quotaSecondsFor,
 } from "./common";
+import { deleteUnreferencedFiles } from "../storage/references";
 import { queueTrackRegeneration } from "./track-regeneration-queue";
 
 interface StemProcessingJob {
@@ -69,24 +70,6 @@ async function uploadFlacFile(
   );
 }
 
-/**
- * Returns the URLs of a stem's audio files that aren't shared with the
- * corresponding stem of the upstream track (for forks), i.e. the files that
- * belong to this stem and were charged to its owner.
- */
-export function getOwnedStemFiles(
-  stem: Pick<Stem, "mp3Url" | "flacUrl" | "wavUrl">,
-  upstreamStem?: Pick<Stem, "mp3Url" | "flacUrl" | "wavUrl">
-): string[] {
-  return [
-    [stem.mp3Url, upstreamStem?.mp3Url],
-    [stem.flacUrl, upstreamStem?.flacUrl],
-    [stem.wavUrl, upstreamStem?.wavUrl],
-  ]
-    .filter(([url, upstreamUrl]) => url && url !== upstreamUrl)
-    .map(([url]) => url as string);
-}
-
 export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
   const { stemId, stemFileUrl, stemFileName, trackId, userId, operation } =
     job.data;
@@ -103,7 +86,6 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
       track: {
         select: {
           id: true,
-          forkedFromId: true,
         },
       },
     },
@@ -163,28 +145,11 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
     uploadedFiles.push(flacUrl);
     console.log(`FLAC uploaded for stem: ${stemId}`);
 
-    // Find which of the previous files belonged to this stem (rather than
-    // being shared with the upstream track of a fork)
-    let upstreamStem: Stem | undefined;
-    if (prevStem.track.forkedFromId) {
-      const upstreamTrack = await prisma.track.findUnique({
-        where: { id: prevStem.track.forkedFromId },
-        include: { stems: true },
-      });
-      upstreamStem = upstreamTrack?.stems.find(
-        (s) => s.index === prevStem.index
-      );
-    }
-    const prevOwnedFiles = getOwnedStemFiles(prevStem, upstreamStem);
-
-    // The user is charged for the new audio, and refunded for the previous
-    // audio only if it was theirs (shared upstream audio was never charged).
-    // Quota is charged in whole seconds to match the track's totalQuotaSeconds.
-    const newSeconds = Math.ceil(waveformResult.duration);
-    const prevSeconds =
-      operation === "replace_stem" && prevOwnedFiles.length > 0
-        ? Math.ceil(prevStem.duration ?? 0)
-        : 0;
+    // The user is charged for the new audio, and refunded whatever they were
+    // charged for the previous audio (nothing, if it was shared with the
+    // upstream track of a fork, or if this is a new stem)
+    const newSeconds = quotaSecondsFor(waveformResult.duration);
+    const prevSeconds = prevStem.quotaSeconds;
     const secondsChange = newSeconds - prevSeconds;
 
     // Update the stem, the track's quota and the user's storage together
@@ -198,6 +163,7 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
           flacSizeBytes: flacBuffer.length,
           waveformData: waveformResult.peaks,
           duration: waveformResult.duration,
+          quotaSeconds: newSeconds,
           isFlacSource: true,
           wavUrl: null,
           flacUrl,
@@ -229,18 +195,13 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
       );
     }
 
-    // TODO: DRY this with /:id/stem/:stemId route handler, fullTrackReplacementProcessor
-    // Delete the stem's previous files, but only if they are not referenced by the upstream stem
-    for (const prevUrl of prevOwnedFiles) {
-      try {
-        await deleteFile(prevUrl);
-      } catch (error) {
-        console.error(
-          `Error deleting previous stem audio file ${prevUrl} for stem ${stemId}:`,
-          error
-        );
-      }
-    }
+    // Delete the stem's previous files, unless another track or stem (e.g.
+    // the upstream track of a fork, or a fork of this track) still uses them
+    await deleteUnreferencedFiles([
+      prevStem.mp3Url,
+      prevStem.flacUrl,
+      prevStem.wavUrl,
+    ]);
 
     // Delete the local file only after successful processing
     try {

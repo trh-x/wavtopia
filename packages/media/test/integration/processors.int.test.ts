@@ -65,9 +65,11 @@ describe("trackConversionProcessor", () => {
     expect(updated.fullTrackMp3Url).toMatch(/^tracks\//);
     expect(updated.duration).toBeCloseTo(3.5);
     expect(updated.stems).toHaveLength(2);
-    // 3.5 + 3.5 + 3.2 = 10.2, rounded up (totalQuotaSeconds is an integer)
-    expect(updated.totalQuotaSeconds).toBe(11);
-    expect((await getUser(user.id)).currentUsedQuotaSeconds).toBe(11);
+    // Each of 3.5, 3.5 and 3.2 is rounded up (the quota columns are integers)
+    expect(updated.totalQuotaSeconds).toBe(12);
+    expect(updated.fullTrackQuotaSeconds).toBe(4);
+    expect(updated.stems.map((stem) => stem.quotaSeconds)).toEqual([4, 4]);
+    expect((await getUser(user.id)).currentUsedQuotaSeconds).toBe(12);
     expect(uploadExists(original)).toBe(false);
   });
 
@@ -283,7 +285,34 @@ describe("stemProcessingProcessor", () => {
     expect(fakeStorage.deleted).toEqual([]);
     expect((await getUser(forker.id)).currentUsedQuotaSeconds).toBe(103);
     expect((await getTrack(fork.id)).totalQuotaSeconds).toBe(3);
+    expect(
+      (await prisma.stem.findUniqueOrThrow({ where: { id: stem.id } }))
+        .quotaSeconds
+    ).toBe(3);
     expect(uploadExists(upload)).toBe(false);
+  });
+
+  it("doesn't refund a shared stem that has its own WAV from a conversion", async () => {
+    const { forker, fork, stem } = await forkWithStem({
+      wavUrl: "stems/fork-conversion.wav",
+    });
+    const upload = createUpload("new.wav", createWav({ samples: sine(2.5) }));
+
+    await stemProcessingProcessor(
+      createJob({
+        stemId: stem.id,
+        stemFileUrl: upload,
+        stemFileName: "new.wav",
+        trackId: fork.id,
+        userId: forker.id,
+        operation: "replace_stem",
+      }) as any
+    );
+
+    // Charged for the new audio, with nothing refunded for the shared stem
+    expect((await getUser(forker.id)).currentUsedQuotaSeconds).toBe(103);
+    // Only the fork's own WAV is deleted
+    expect(fakeStorage.deleted).toEqual(["stems/fork-conversion.wav"]);
   });
 
   it("converts the WAV (not the FLAC) to MP3", async () => {
@@ -310,6 +339,7 @@ describe("stemProcessingProcessor", () => {
       mp3Url: "stems/mine.mp3",
       flacUrl: "stems/mine.flac",
       duration: 10,
+      quotaSeconds: 10,
     });
     await prisma.track.update({
       where: { id: fork.id },
@@ -412,6 +442,7 @@ describe("fullTrackReplacementProcessor", () => {
       fullTrackFlacUrl: "tracks/mine.flac",
       duration: 20,
       totalQuotaSeconds: 20,
+      fullTrackQuotaSeconds: 20,
     });
     const upload = createUpload("new.wav", createWav({ samples: sine(5) }));
 
@@ -422,6 +453,7 @@ describe("fullTrackReplacementProcessor", () => {
     const updated = await getTrack(fork.id);
     expect(updated.fullTrackMp3Url).not.toBe("tracks/mine.mp3");
     expect(updated.totalQuotaSeconds).toBe(5);
+    expect(updated.fullTrackQuotaSeconds).toBe(5);
     expect((await getUser(forker.id)).currentUsedQuotaSeconds).toBe(35);
     expect(fakeStorage.deleted.sort()).toEqual(["tracks/mine.flac", "tracks/mine.mp3"]);
     expect(uploadExists(upload)).toBe(false);
@@ -485,6 +517,28 @@ describe("trackRegenerationProcessor", () => {
     );
 
     expect(fakeStorage.deleted.sort()).toEqual(["tracks/mine.flac", "tracks/mine.mp3"]);
+  });
+
+  it("keeps previous files that a fork of the track still uses", async () => {
+    const user = await createUser();
+    const track = await createTrack(user, {
+      fullTrackMp3Url: "tracks/mine.mp3",
+      fullTrackFlacUrl: "tracks/mine.flac",
+    });
+    await createTrack(await createUser(), {
+      isFork: true,
+      forkedFromId: track.id,
+      fullTrackMp3Url: "tracks/mine.mp3",
+      fullTrackFlacUrl: "tracks/mine.flac",
+    });
+    fakeStorage.objects.set("stems/a.flac", Buffer.from("flac"));
+    await createStem(track, { flacUrl: "stems/a.flac" });
+
+    await trackRegenerationProcessor(
+      createJob({ trackId: track.id, reason: "stem_updated" }) as any
+    );
+
+    expect(fakeStorage.deleted).toEqual([]);
   });
 
   it("detects the source format from the extension, not a substring", async () => {
