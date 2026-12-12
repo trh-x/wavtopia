@@ -41,13 +41,14 @@ const usageSchema = z.object({
   eventType: z.nativeEnum(TrackEventType),
   format: z.nativeEnum(AudioFormat).optional(),
   playbackSource: z.nativeEnum(PlaybackSource).optional(),
-  duration: z.number().optional(),
+  // Play duration in seconds
+  duration: z.number().finite().min(0).optional(),
 });
 
 type UsageInput = z.infer<typeof usageSchema>;
 
 // Helper function to create activity data based on usage data
-function createActivityData(
+export function createActivityData(
   usageData: UsageInput,
   now: Date
 ): Omit<Prisma.UserTrackActivityUncheckedCreateInput, "userId" | "trackId"> {
@@ -75,7 +76,7 @@ function createActivityData(
 }
 
 // Helper function to create activity update data based on usage data
-function createActivityUpdateData(
+export function createActivityUpdateData(
   usageData: UsageInput,
   now: Date
 ): Prisma.UserTrackActivityUpdateInput {
@@ -110,7 +111,7 @@ function createActivityUpdateData(
 }
 
 // Helper function to get rate limit identifier
-function getRateLimitId({ userId, ip, resourceId }: RateLimitIdParams): string {
+export function getRateLimitId({ userId, ip, resourceId }: RateLimitIdParams): string {
   // For anonymous users, use IP-based identifier
   if (!userId) {
     return `anon:${ip}:${resourceId}`;
@@ -201,15 +202,8 @@ router.post(
       const userId = req.user?.id;
       const clientIp = req.ip || "unknown";
 
-      // Only apply rate limiting for play events
-      if (usageData.eventType === TrackEventType.PLAY) {
-        const resourceId = `track:${id}:stem:${stemId}`;
-        if (!(await checkPlayRateLimit(userId, clientIp, resourceId, next))) {
-          return;
-        }
-      }
-
-      // Verify stem belongs to track
+      // Verify stem belongs to track (before rate limiting, so requests for
+      // nonexistent stems don't consume rate limit keys)
       const stem = await prisma.stem.findUnique({
         where: {
           id: stemId,
@@ -221,6 +215,14 @@ router.post(
         return next(
           new AppError(404, "Stem not found or does not belong to track")
         );
+      }
+
+      // Only apply rate limiting for play events
+      if (usageData.eventType === TrackEventType.PLAY) {
+        const resourceId = `track:${id}:stem:${stemId}`;
+        if (!(await checkPlayRateLimit(userId, clientIp, resourceId, next))) {
+          return;
+        }
       }
 
       // Create the event

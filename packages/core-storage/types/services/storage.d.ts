@@ -17,3 +17,9 @@ export declare class StorageService {
     }): Promise<string>;
     getObject(fileName: string): Promise<internal.Readable>;
 }
+/**
+ * Builds a Content-Disposition attachment header value that is safe for any
+ * filename: an ASCII fallback with quotes/backslashes/control characters
+ * replaced, plus an RFC 5987 encoded filename* for the exact name.
+ */
+export declare function buildAttachmentContentDisposition(filename: string): string;

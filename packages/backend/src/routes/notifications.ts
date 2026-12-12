@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/auth";
 import { AppError } from "../middleware/errorHandler";
+import { z } from "zod";
 import {
   getUserNotifications,
   markNotificationAsRead,
@@ -10,16 +11,31 @@ import {
 
 const router = Router();
 
+const MAX_NOTIFICATIONS_PAGE_SIZE = 100;
+
+const listNotificationsQuerySchema = z.object({
+  limit: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(MAX_NOTIFICATIONS_PAGE_SIZE)
+    .optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+  includeRead: z.enum(["true", "false"]).optional(),
+});
+
 // All notification routes require authentication
 router.use(authenticate);
 
 // Get user's notifications
 router.get("/", async (req, res, next) => {
   try {
-    const { limit, offset, includeRead } = req.query;
+    const { limit, offset, includeRead } = listNotificationsQuerySchema.parse(
+      req.query
+    );
     const notifications = await getUserNotifications(req.user!.id, {
-      limit: limit ? parseInt(limit as string) : undefined,
-      offset: offset ? parseInt(offset as string) : undefined,
+      limit,
+      offset,
       includeRead: includeRead === "true",
     });
     res.json({ notifications });

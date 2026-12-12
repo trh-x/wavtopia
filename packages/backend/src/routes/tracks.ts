@@ -3,82 +3,131 @@ import { authenticate } from "../middleware/auth";
 import { prisma } from "../lib/prisma";
 import {
   PaginatedResponse,
-  PaginationParams,
+  SortedCursor,
   encodeCursor,
   decodeCursor,
   Prisma,
   TrackStatus,
   updateUserStorage,
 } from "@wavtopia/core-storage";
-import { AppError } from "../middleware/errorHandler";
+import { AppError, asyncHandler } from "../middleware/errorHandler";
 import { z } from "zod";
 import { config } from "../config";
 import { Role } from "@wavtopia/core-storage";
 
 const router = Router();
-const DEFAULT_PAGE_SIZE = 24;
+export const DEFAULT_PAGE_SIZE = 24;
+export const MAX_PAGE_SIZE = 100;
 
-// Helper function to extract pagination and sorting parameters
-function extractPaginationParams(req: Request) {
-  const cursor = req.query.cursor as string | undefined;
-  const limit = req.query.limit
-    ? parseInt(req.query.limit as string)
-    : undefined;
-  const sortField = req.query.sortField as
-    | "createdAt"
-    | "title"
-    | "duration"
-    | "primaryArtistName"
-    | undefined;
-  const sortDirection = req.query.sortDirection as "asc" | "desc" | undefined;
+export const SORT_FIELDS = [
+  "createdAt",
+  "title",
+  "duration",
+  "primaryArtistName",
+] as const;
+export type SortField = (typeof SORT_FIELDS)[number];
 
-  return { cursor, limit, sortField, sortDirection };
+// Sort fields that can be NULL in the database. NULLs are always sorted last.
+const NULLABLE_SORT_FIELDS: ReadonlySet<SortField> = new Set<SortField>([
+  "duration",
+  "primaryArtistName",
+]);
+
+export const paginationQuerySchema = z.object({
+  cursor: z.string().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+  sortField: z.enum(SORT_FIELDS).optional(),
+  sortDirection: z.enum(["asc", "desc"]).optional(),
+});
+
+export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
+
+// Helper function to extract and validate pagination and sorting parameters
+export function extractPaginationParams(req: Request): PaginationQuery {
+  return paginationQuerySchema.parse({
+    cursor: req.query.cursor,
+    limit: req.query.limit,
+    sortField: req.query.sortField,
+    sortDirection: req.query.sortDirection,
+  });
+}
+
+/**
+ * Builds the Prisma orderBy and cursor where-clause for keyset pagination.
+ *
+ * Tracks are ordered by (sortField, createdAt, id), all in the requested
+ * direction, with NULL sort values last. The id tiebreaker makes the order
+ * total, so no rows are skipped or repeated between pages.
+ */
+export function buildPaginationQuery(
+  sortField: SortField,
+  sortDirection: "asc" | "desc",
+  cursor: (SortedCursor & { id: string }) | null
+): {
+  orderBy: Prisma.TrackOrderByWithRelationInput[];
+  cursorCondition: Prisma.TrackWhereInput;
+} {
+  const isNullable = NULLABLE_SORT_FIELDS.has(sortField);
+  const after = sortDirection === "desc" ? "lt" : "gt";
+
+  const orderBy: Prisma.TrackOrderByWithRelationInput[] = [
+    isNullable
+      ? { [sortField]: { sort: sortDirection, nulls: "last" } }
+      : { [sortField]: sortDirection },
+    // Use createdAt as stable secondary sort with millisecond precision
+    { createdAt: sortDirection },
+    // And id as the final tiebreaker
+    { id: sortDirection },
+  ];
+
+  if (!cursor) {
+    return { orderBy, cursorCondition: {} };
+  }
+
+  const sameSortValue: Prisma.TrackWhereInput = {
+    [sortField]: cursor.sortValue,
+  };
+
+  const conditions: Prisma.TrackWhereInput[] = [
+    { ...sameSortValue, createdAt: { [after]: cursor.createdAt } },
+    {
+      ...sameSortValue,
+      createdAt: cursor.createdAt,
+      id: { [after]: cursor.id },
+    },
+  ];
+
+  if (cursor.sortValue !== null) {
+    conditions.unshift({ [sortField]: { [after]: cursor.sortValue } });
+    if (isNullable) {
+      // NULLs sort after every non-null value
+      conditions.push({ [sortField]: null });
+    }
+  }
+
+  return { orderBy, cursorCondition: { OR: conditions } };
 }
 
 // Helper function to handle cursor-based pagination
 async function getPaginatedTracks<I extends Prisma.TrackInclude>(
   where: Prisma.TrackWhereInput,
   include: I,
-  params: PaginationParams & {
-    sortField?: "createdAt" | "title" | "duration" | "primaryArtistName";
-    sortDirection?: "asc" | "desc";
-  }
+  params: PaginationQuery
 ): Promise<PaginatedResponse<Prisma.TrackGetPayload<{ include: I }>>> {
   const { sortField = "createdAt", sortDirection = "desc" } = params;
   const cursor = params.cursor ? decodeCursor(params.cursor) : null;
 
-  const orderBy: Prisma.TrackOrderByWithRelationInput[] = [
-    { [sortField]: sortDirection },
-    // Use createdAt as stable secondary sort with millisecond precision
-    { createdAt: sortDirection },
-  ];
+  const { orderBy, cursorCondition } = buildPaginationQuery(
+    sortField,
+    sortDirection,
+    cursor
+  );
 
-  const cursorCondition = cursor
-    ? {
-        OR: [
-          {
-            [sortField]:
-              sortDirection === "desc"
-                ? { lt: cursor.sortValue }
-                : { gt: cursor.sortValue },
-          },
-          {
-            [sortField]: cursor.sortValue,
-            createdAt:
-              sortDirection === "desc"
-                ? { lt: cursor.createdAt }
-                : { gt: cursor.createdAt },
-          },
-        ],
-      }
-    : {};
-
-  const limit = params.limit || DEFAULT_PAGE_SIZE;
+  const limit = params.limit ?? DEFAULT_PAGE_SIZE;
 
   const items = await prisma.track.findMany({
     where: {
-      ...where,
-      ...cursorCondition,
+      AND: [where, cursorCondition],
     },
     include,
     orderBy,
@@ -89,22 +138,31 @@ async function getPaginatedTracks<I extends Prisma.TrackInclude>(
   const paginatedItems = hasNextPage ? items.slice(0, -1) : items;
 
   const lastItem = paginatedItems[paginatedItems.length - 1];
-  const sortValue = lastItem?.[sortField];
 
   return {
     items: paginatedItems,
     metadata: {
       hasNextPage,
       nextCursor:
-        hasNextPage && sortValue != null
-          ? encodeCursor(sortValue, lastItem.id, lastItem.createdAt)
+        hasNextPage && lastItem
+          ? encodeCursor(
+              (lastItem[sortField] as string | number | Date | null) ?? null,
+              lastItem.id,
+              lastItem.createdAt
+            )
           : undefined,
     },
   };
 }
 
+const deletedStatusSchema = z
+  .enum([TrackStatus.DELETED, TrackStatus.PENDING_DELETION])
+  .optional();
+
 // Get public tracks
-router.get("/public", async (req: Request, res: Response) => {
+router.get(
+  "/public",
+  asyncHandler(async (req: Request, res: Response) => {
   const params = extractPaginationParams(req);
   const result = await getPaginatedTracks(
     { isPublic: true, status: TrackStatus.ACTIVE },
@@ -120,7 +178,8 @@ router.get("/public", async (req: Request, res: Response) => {
   );
 
   res.json(result);
-});
+  })
+);
 
 // Apply authentication middleware for all other routes
 router.use(authenticate);
@@ -234,7 +293,7 @@ router.get("/deleted", async (req: Request, res: Response, next) => {
     const params = extractPaginationParams(req);
 
     // Allow filtering by deletion status
-    const status = req.query.status as TrackStatus | undefined;
+    const status = deletedStatusSchema.parse(req.query.status);
     const result = await getPaginatedTracks(
       {
         status: status || {
@@ -265,7 +324,7 @@ router.get("/deleted/count", async (req, res, next) => {
     if (req.user?.role !== Role.ADMIN) {
       throw new AppError(403, "Unauthorized");
     }
-    const status = req.query.status as TrackStatus | undefined;
+    const status = deletedStatusSchema.parse(req.query.status);
     const where = status
       ? { status }
       : { status: { in: [TrackStatus.DELETED, TrackStatus.PENDING_DELETION] } };
@@ -278,13 +337,18 @@ router.get("/deleted/count", async (req, res, next) => {
 
 // Schema for track deletion
 const deleteTrackSchema = z.object({
-  trackIds: z.array(z.string()).min(1),
+  trackIds: z.array(z.string().uuid()).min(1),
 });
 
 // Delete one or more tracks
 router.delete("/", async (req, res, next) => {
   try {
-    const { trackIds } = deleteTrackSchema.parse(req.body);
+    const parsed = deleteTrackSchema.safeParse(req.body);
+    if (!parsed.success) {
+      throw new AppError(400, "trackIds must be a non-empty array of track IDs");
+    }
+    // Ignore duplicate IDs
+    const trackIds = [...new Set(parsed.data.trackIds)];
 
     // Find all tracks and verify ownership/admin status
     const tracks = await prisma.track.findMany({
@@ -293,6 +357,7 @@ router.delete("/", async (req, res, next) => {
         status: TrackStatus.ACTIVE,
       },
       select: {
+        id: true,
         userId: true,
         totalQuotaSeconds: true,
       },
@@ -304,7 +369,7 @@ router.delete("/", async (req, res, next) => {
     }
 
     // Check if user has permission to delete all tracks
-    const isAdmin = req.user!.role === "ADMIN";
+    const isAdmin = req.user!.role === Role.ADMIN;
     if (!isAdmin && tracks.some((track) => track.userId !== req.user!.id)) {
       throw new AppError(
         403,
@@ -312,59 +377,75 @@ router.delete("/", async (req, res, next) => {
       );
     }
 
-    // Update tracks status to PENDING_DELETION
-    await prisma.track.updateMany({
-      where: { id: { in: trackIds } },
-      data: { status: TrackStatus.PENDING_DELETION },
-    });
-
-    const secondsToSubtract = tracks.reduce(
-      (acc, track) => acc + (track.totalQuotaSeconds ?? 0),
-      0
-    );
-
-    // Preemptively remove the track file sizes from the user's storage, although
-    // the space won't actually be freed until the scheduled deletion job has run.
-    updateUserStorage(
-      {
-        userId: req.user!.id,
-        secondsChange: -secondsToSubtract,
-      },
-      prisma
-    );
-
     const mediaServiceUrl = config.services.mediaServiceUrl;
     if (!mediaServiceUrl) {
       throw new AppError(500, "Media service URL not configured");
     }
 
-    // Queue tracks for deletion via media service
-    const response = await fetch(`${mediaServiceUrl}/api/media/tracks/delete`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        trackIds,
-      }),
+    // Update tracks status to PENDING_DELETION. Only ACTIVE tracks are updated,
+    // so that a concurrent delete can't queue (and refund) the same track twice.
+    const marked = await prisma.track.updateMany({
+      where: { id: { in: trackIds }, status: TrackStatus.ACTIVE },
+      data: { status: TrackStatus.PENDING_DELETION },
     });
 
-    if (!response.ok) {
-      const error = (await response.json()) as { error?: string };
-      throw new AppError(
-        response.status,
-        error.error || "Failed to delete tracks"
-      );
+    if (marked.count !== trackIds.length) {
+      // Another request got there first; put back the ones we did mark.
+      await prisma.track.updateMany({
+        where: { id: { in: trackIds }, status: TrackStatus.PENDING_DELETION },
+        data: { status: TrackStatus.ACTIVE },
+      });
+      throw new AppError(409, "One or more tracks are already being deleted");
     }
 
-    const data = await response.json();
+    // Queue tracks for deletion via media service
+    let response: globalThis.Response | undefined;
+    try {
+      response = await fetch(`${mediaServiceUrl}/api/media/tracks/delete`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          trackIds,
+        }),
+      });
+    } catch (error) {
+      console.error("Error calling media service:", error);
+    }
+
+    if (!response?.ok) {
+      // The deletion wasn't queued, so restore the tracks
+      await prisma.track.updateMany({
+        where: { id: { in: trackIds }, status: TrackStatus.PENDING_DELETION },
+        data: { status: TrackStatus.ACTIVE },
+      });
+      const body = response
+        ? ((await response.json().catch(() => ({}))) as { error?: string })
+        : {};
+      throw new AppError(502, body.error || "Failed to queue track deletion");
+    }
+
+    // Preemptively remove the tracks' quota usage from each owner's storage,
+    // although the space won't actually be freed until the scheduled deletion
+    // job has run. Note that an admin may delete other users' tracks.
+    const secondsByOwner = new Map<string, number>();
+    for (const track of tracks) {
+      secondsByOwner.set(
+        track.userId,
+        (secondsByOwner.get(track.userId) ?? 0) + (track.totalQuotaSeconds ?? 0)
+      );
+    }
+    for (const [userId, seconds] of secondsByOwner) {
+      if (seconds > 0) {
+        await updateUserStorage({ userId, secondsChange: -seconds }, prisma);
+      }
+    }
+
+    const data = await response.json().catch(() => ({}));
     res.status(202).json(data);
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      next(new AppError(400, "trackIds must be a non-empty array"));
-    } else {
-      next(error);
-    }
+    next(error);
   }
 });
 

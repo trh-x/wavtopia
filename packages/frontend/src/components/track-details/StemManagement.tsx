@@ -69,6 +69,14 @@ export function StemManagement({ track, stem }: StemManagementProps) {
         refetchType: "active", // Only refetch if the query is currently being observed
       });
     },
+    onProcessingTimeout: () => {
+      setIsProcessing(false);
+      addToast({
+        type: "error",
+        title: "Stem Processing",
+        message: `We couldn't confirm that ${stem.name} has been processed. Please refresh the page to check.`,
+      });
+    },
   });
 
   const updateMutation = useMutation({

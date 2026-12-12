@@ -3,61 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
 import { useAuthToken } from "@/hooks/useAuthToken";
 import { api } from "@/api/client";
-import { Prisma } from "@wavtopia/core-storage";
 import {
   HeaderDropdownTrigger,
   HeaderDropdownMenu,
   HeaderDropdownItem,
 } from "./ui/HeaderDropdown";
 import { useHeaderDropdown } from "@/contexts/HeaderDropdownContext";
-import { create } from "zustand";
-import { devtools } from "zustand/middleware";
-import { immer } from "zustand/middleware/immer";
-
-type Notification = Prisma.NotificationGetPayload<{}>;
-
-interface NotificationState {
-  unreadCount: number;
-  notifications: Notification[];
-}
-
-interface NotificationActions {
-  setUnreadCount: (count: number) => void;
-  setNotifications: (notifications: Notification[]) => void;
-  refreshUnreadCount: (token: string) => Promise<void>;
-}
-
-type NotificationStore = NotificationState & NotificationActions;
-
-export const useNotificationStore = create<NotificationStore>()(
-  devtools(
-    immer((set) => ({
-      // State
-      unreadCount: 0,
-      notifications: [],
-
-      // Actions
-      setUnreadCount: (count) =>
-        set((state) => {
-          state.unreadCount = count;
-        }),
-      setNotifications: (notifications) =>
-        set((state) => {
-          state.notifications = notifications;
-        }),
-      refreshUnreadCount: async (token) => {
-        try {
-          const { count } = await api.notifications.getUnreadCount(token);
-          set((state) => {
-            state.unreadCount = count;
-          });
-        } catch (error) {
-          console.error("Failed to load unread count:", error);
-        }
-      },
-    }))
-  )
-);
+import { useNotificationStore } from "@/stores/notificationStore";
 
 // Custom hook to manage polling
 function useNotificationPolling(enabled: boolean) {

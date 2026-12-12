@@ -9,15 +9,26 @@
     "dev:backend": "pnpm --filter @wavtopia/backend dev",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
-    "test": "pnpm -r test",
+    "test": "vitest run",
     "db:setup": "cd packages/core-storage && pnpm prisma migrate dev && pnpm prisma generate",
     "db:bootstrap": "pnpm --filter @wavtopia/core-storage bootstrap",
     "db:seed": "pnpm --filter @wavtopia/core-storage db:seed",
     "db:mock-stats": "pnpm --filter @wavtopia/core-storage db:mock-stats",
-    "minio:setup": "pnpm --filter @wavtopia/core-storage minio:setup"
+    "minio:setup": "pnpm --filter @wavtopia/core-storage minio:setup",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:integration": "pnpm --filter @wavtopia/backend --filter @wavtopia/media --workspace-concurrency=1 test:integration",
+    "test:services:up": "docker compose -f docker-compose.test.yml up -d --wait",
+    "test:services:down": "docker compose -f docker-compose.test.yml down",
+    "typecheck": "pnpm --filter @wavtopia/core-storage build && pnpm -r --filter=!@wavtopia/core-storage exec tsc --noEmit -p ."
   },
   "engines": {
     "node": ">=18.0.0",
     "pnpm": ">=8.0.0"
-  }
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "3.2.4",
+    "vitest": "3.2.4"
+  },
+  "packageManager": "pnpm@9.15.5"
 }

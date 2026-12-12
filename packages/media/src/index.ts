@@ -1,32 +1,16 @@
 import "dotenv/config";
-import express from "express";
-import { router as mediaRouter } from "./routes/media";
-import { errorHandler } from "./middleware/errorHandler";
+import { createApp } from "./app";
 import { initializeStorage } from "./services/storage";
 import { config } from "./config";
 import { cleanupAllWorkers, initializeScheduledJobs } from "./services/queue";
 
-const app = express();
+const app = createApp();
 
 // Initialize storage and scheduled jobs
 Promise.all([initializeStorage(), initializeScheduledJobs()]).catch((error) => {
   console.error("Failed to initialize services:", error);
   process.exit(1);
 });
-
-// Middleware
-app.use(express.json());
-
-// Health check endpoint
-app.get("/health", (req, res) => {
-  res.json({ status: "ok" });
-});
-
-// Routes
-app.use("/api/media", mediaRouter);
-
-// Error handling
-app.use(errorHandler);
 
 // Start server
 const server = app.listen(config.server.port, () => {

@@ -29,38 +29,46 @@ export async function updateUserStorage(
   params: UpdateStorageParams,
   prismaClient: PrismaClient | Prisma.TransactionClient
 ): Promise<StorageUpdateResult> {
-  // Get initial user state either from params or by fetching
-  const initialUser =
-    "user" in params
-      ? params.user
-      : await prismaClient.user.findUniqueOrThrow({
-          where: { id: params.userId },
-          select: {
-            id: true,
-            currentUsedQuotaSeconds: true,
-            freeQuotaSeconds: true,
-            paidQuotaSeconds: true,
-            isOverQuota: true,
-          },
-        });
+  const userId = "user" in params ? params.user.id : params.userId;
+  const secondsChange = Number.isFinite(params.secondsChange)
+    ? params.secondsChange
+    : 0;
 
-  const totalQuotaSeconds =
-    initialUser.freeQuotaSeconds + initialUser.paidQuotaSeconds;
-  const newTotalUsage =
-    initialUser.currentUsedQuotaSeconds + params.secondsChange;
-  const isOverQuota = newTotalUsage > totalQuotaSeconds;
-
-  // Update the user's storage usage
-  const user = await prismaClient.user.update({
-    where: { id: initialUser.id },
+  // Apply the change atomically (rather than read-modify-write) so that
+  // concurrent updates don't lose each other's changes.
+  const updated = await prismaClient.user.update({
+    where: { id: userId },
     data: {
-      currentUsedQuotaSeconds: newTotalUsage,
-      isOverQuota,
+      currentUsedQuotaSeconds: { increment: secondsChange },
     },
   });
 
+  // isOverQuota on the returned row is still the value from before this change
+  const wasOverQuota = updated.isOverQuota;
+  const totalQuotaSeconds = updated.freeQuotaSeconds + updated.paidQuotaSeconds;
+
+  // Usage can never be negative, e.g. if more is refunded than was charged
+  const newTotalUsage = Math.max(0, updated.currentUsedQuotaSeconds);
+  const isOverQuota = newTotalUsage > totalQuotaSeconds;
+
+  let user = updated;
+  if (
+    newTotalUsage !== updated.currentUsedQuotaSeconds ||
+    isOverQuota !== wasOverQuota
+  ) {
+    user = await prismaClient.user.update({
+      where: { id: userId },
+      data: {
+        ...(newTotalUsage !== updated.currentUsedQuotaSeconds && {
+          currentUsedQuotaSeconds: newTotalUsage,
+        }),
+        isOverQuota,
+      },
+    });
+  }
+
   // Create a notification if the user just went over quota
-  if (isOverQuota && !initialUser.isOverQuota) {
+  if (isOverQuota && !wasOverQuota) {
     const notification = await createNotification(
       {
         userId: user.id,

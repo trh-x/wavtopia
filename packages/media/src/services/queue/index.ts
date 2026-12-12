@@ -7,6 +7,8 @@ import {
   cleanup as cleanupFileCleanup,
   scheduleCleanupJob,
 } from "./file-cleanup-queue";
+import { cleanup as cleanupTrackDeletion } from "./track-deletion-queue";
+import { cleanup as cleanupFullTrackReplacement } from "./full-track-replacement-queue";
 
 export {
   queueTrackConversion,
@@ -33,6 +35,16 @@ export {
 } from "./stem-processing-queue";
 
 export {
+  trackDeletionQueue,
+  queueTrackDeletion,
+} from "./track-deletion-queue";
+
+export {
+  fullTrackReplacementQueue,
+  queueFullTrackReplacement,
+} from "./full-track-replacement-queue";
+
+export {
   fileCleanupQueue,
   worker as fileCleanupWorker,
 } from "./file-cleanup-queue";
@@ -57,5 +69,7 @@ export async function cleanupAllWorkers(): Promise<void> {
     cleanupStemProcessing(),
     cleanupTrackRegeneration(),
     cleanupFileCleanup(),
+    cleanupTrackDeletion(),
+    cleanupFullTrackReplacement(),
   ]);
 }

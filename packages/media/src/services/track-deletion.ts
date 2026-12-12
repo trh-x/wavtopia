@@ -1,9 +1,12 @@
 import { DeletionFailure, processBatchedDeletions } from "./storage/deletion";
+import { isFileReferencedElsewhere } from "./storage/references";
 
 /**
- * Delete all files associated with a track
+ * Delete all files associated with a track, except files that other tracks
+ * (e.g. forks or the upstream track) still reference.
  */
 export async function deleteTrackFiles(track: {
+  id: string;
   originalUrl: string | null;
   fullTrackWavUrl?: string | null;
   fullTrackMp3Url?: string | null;
@@ -30,6 +33,19 @@ export async function deleteTrackFiles(track: {
     stem.flacUrl,
   ]);
 
+  const uniqueFiles = [
+    ...new Set(
+      [...trackFiles, ...stemFiles].filter((url): url is string => !!url)
+    ),
+  ];
+
+  const filesToDelete: string[] = [];
+  for (const url of uniqueFiles) {
+    if (!(await isFileReferencedElsewhere(url, { trackId: track.id }))) {
+      filesToDelete.push(url);
+    }
+  }
+
   // Process all files in batches and return any failures
-  return processBatchedDeletions([...trackFiles, ...stemFiles]);
+  return processBatchedDeletions(filesToDelete);
 }

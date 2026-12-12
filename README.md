@@ -218,6 +218,37 @@ Available profiles:
 
 Each service has its own Dockerfile and can be configured via environment variables. See `.env.docker.example` for available options.
 
+### Testing
+
+Tests use [Vitest](https://vitest.dev/). There are two kinds:
+
+- **Unit tests** (`pnpm test`) cover all packages and need no services. Frontend
+  tests run in jsdom, in the `America/New_York` timezone so that UTC/local time
+  mix-ups are caught.
+- **Integration tests** (`pnpm test:integration`) run the backend and media
+  service routes and queue processors against a real PostgreSQL and Redis.
+  MinIO, the media service (from the backend) and the audio tools are faked.
+
+```bash
+pnpm test                 # Unit tests for all packages
+pnpm test:watch           # Unit tests in watch mode
+pnpm test:coverage        # Unit tests with a coverage report
+
+pnpm test:services:up     # Start the test database and Redis (docker-compose.test.yml)
+pnpm test:integration     # Integration tests (resets the test database)
+pnpm test:services:down
+
+pnpm typecheck            # Type check all packages
+```
+
+The test services use ports 5433 (PostgreSQL) and 6380 (Redis), so they can run
+alongside the development services. Set `TEST_DATABASE_URL`, `TEST_REDIS_HOST`
+or `TEST_REDIS_PORT` to use other instances. Tests live in each package's
+`test/` directory (`src/**/*.test.ts(x)` for the frontend); integration tests
+are named `*.int.test.ts`.
+
+The tests also run in CI (`.github/workflows/test.yml`).
+
 ### Project Structure
 
 ```
@@ -243,6 +274,7 @@ The backend provides the following main endpoints:
 - `POST /api/auth/signup` - Create a new user account
 - `POST /api/auth/login` - Log in to existing account
 - `GET /api/auth/me` - Get current user info
+- `GET /api/auth/users/lookup?email=` - Find a user by email (returns their id and username)
 
 ### Track
 

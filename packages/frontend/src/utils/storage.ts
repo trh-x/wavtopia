@@ -1,34 +1,64 @@
 const STORAGE_PREFIX = "wavtopia";
 
+// localStorage can throw (e.g. when disabled, in some private browsing modes,
+// or when full), so all access is guarded.
+function storageKeys(): string[] {
+  try {
+    return Object.keys(localStorage);
+  } catch {
+    return [];
+  }
+}
+
 export const storage = {
   /**
    * Get a value from localStorage with prefixed key
    */
   get: (key: string): string | null => {
-    return localStorage.getItem(`${STORAGE_PREFIX}:${key}`);
+    try {
+      return localStorage.getItem(`${STORAGE_PREFIX}:${key}`);
+    } catch {
+      return null;
+    }
   },
 
   /**
    * Set a value in localStorage with prefixed key
    */
   set: (key: string, value: string): void => {
-    localStorage.setItem(`${STORAGE_PREFIX}:${key}`, value);
+    try {
+      localStorage.setItem(`${STORAGE_PREFIX}:${key}`, value);
+    } catch (error) {
+      console.warn("Unable to write to localStorage:", error);
+    }
   },
 
   /**
    * Remove a value from localStorage with prefixed key
    */
   remove: (key: string): void => {
-    localStorage.removeItem(`${STORAGE_PREFIX}:${key}`);
+    try {
+      localStorage.removeItem(`${STORAGE_PREFIX}:${key}`);
+    } catch {
+      // Ignore
+    }
+  },
+
+  /**
+   * Get all keys (without the prefix) that start with the given prefix
+   */
+  keys: (keyPrefix = ""): string[] => {
+    const fullPrefix = `${STORAGE_PREFIX}:${keyPrefix}`;
+    return storageKeys()
+      .filter((key) => key.startsWith(fullPrefix))
+      .map((key) => key.slice(STORAGE_PREFIX.length + 1));
   },
 
   /**
    * Clear all values with our prefix from localStorage
    */
   clearAll: (): void => {
-    Object.keys(localStorage)
-      .filter((key) => key.startsWith(`${STORAGE_PREFIX}:`))
-      .forEach((key) => localStorage.removeItem(key));
+    storage.keys().forEach((key) => storage.remove(key));
   },
 
   /**
@@ -40,10 +70,12 @@ export const storage = {
       set: (key: string, value: string) =>
         storage.set(`${namespace}:${key}`, value),
       remove: (key: string) => storage.remove(`${namespace}:${key}`),
+      keys: () =>
+        storage
+          .keys(`${namespace}:`)
+          .map((key) => key.slice(namespace.length + 1)),
       clearNamespace: () => {
-        Object.keys(localStorage)
-          .filter((key) => key.startsWith(`${STORAGE_PREFIX}:${namespace}:`))
-          .forEach((key) => localStorage.removeItem(key));
+        storage.keys(`${namespace}:`).forEach((key) => storage.remove(key));
       },
     };
   },

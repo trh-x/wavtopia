@@ -21,6 +21,29 @@ interface ConversionResult {
   stems: ConvertedStem[];
 }
 
+/**
+ * Orders stem WAV files ("output_1.wav", "output_02.wav", ...) by their
+ * numeric track number, so that "output_10.wav" comes after "output_9.wav"
+ * regardless of zero padding, and returns the stem name and filename for each.
+ */
+export function orderStemFiles(
+  files: string[]
+): { sourceFile: string; trackNum: string; name: string; filename: string }[] {
+  return files
+    .map((file) => ({ file, match: file.match(/^output_(\d+)\.wav$/) }))
+    .filter(
+      (entry): entry is { file: string; match: RegExpMatchArray } =>
+        entry.match !== null
+    )
+    .sort((a, b) => Number(a.match[1]) - Number(b.match[1]))
+    .map(({ file, match }) => ({
+      sourceFile: file,
+      trackNum: match[1],
+      name: `Track ${match[1]}`,
+      filename: `track_${match[1]}.wav`,
+    }));
+}
+
 async function convertFullTrack(
   moduleFormat: SourceFormat,
   modulePath: string,
@@ -125,27 +148,17 @@ export async function convertModuleToWAV(
         console.error("Stems conversion stderr:", stemsStderr);
       }
 
-      // Find all generated stem WAV files in the temp directory
-      const files = await readdir(tempDir);
-      const wavFiles = files
-        .filter((file) => file.startsWith("output_") && file.endsWith(".wav"))
-        .sort(); // Sort to ensure consistent order (output_01.wav, output_02.wav, etc.)
+      // Find all generated stem WAV files in the temp directory, in track order
+      const stemFiles = orderStemFiles(await readdir(tempDir));
 
       // Create stems from the WAV files
       const convertedStems: ConvertedStem[] = await Promise.all(
-        wavFiles.map(async (filename, index) => {
-          const buffer = await readWavFile(join(tempDir, filename));
-          // Extract track number from filename (e.g., "output_01.wav" -> "01")
-          const trackNum =
-            filename.match(/_(\d+)\.wav$/)?.[1] || String(index + 1);
-
-          return {
-            name: `Track ${trackNum}`, // Default name if we don't have specific track info
-            type: "audio", // Default type if we don't have specific track info
-            buffer,
-            filename: `track_${trackNum}.wav`,
-          };
-        })
+        stemFiles.map(async (stemFile) => ({
+          name: stemFile.name, // Default name if we don't have specific track info
+          type: "audio", // Default type if we don't have specific track info
+          buffer: await readWavFile(join(tempDir, stemFile.sourceFile)),
+          filename: stemFile.filename,
+        }))
       );
 
       return {
@@ -158,6 +171,10 @@ export async function convertModuleToWAV(
     }
   } catch (error) {
     console.error("Error converting module to WAV:", error);
+    // Keep specific errors (e.g. an unsupported format)
+    if (error instanceof AppError) {
+      throw error;
+    }
     throw new AppError(500, "Failed to convert module to WAV stems");
   }
 }

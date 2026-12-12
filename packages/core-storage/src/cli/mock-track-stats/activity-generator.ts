@@ -2,37 +2,9 @@ import { PrismaClient } from ".prisma/client";
 import { faker } from "@faker-js/faker";
 import { AudioFormat } from "./types";
 import { getStringSeed, generatePlayDates } from "./utils";
+import { distributeStats } from "./distribute";
 
 const prisma = new PrismaClient();
-
-// Distribute total plays/downloads across users
-function distributeStats(
-  total: number,
-  userCount: number,
-  seed: number
-): number[] {
-  if (userCount === 1) return [total];
-  if (total === 0) return Array(userCount).fill(0);
-
-  faker.seed(seed);
-  const distribution = Array(userCount).fill(0);
-  let remaining = total;
-
-  // Give each user at least 1 if possible
-  if (total >= userCount) {
-    distribution.fill(1);
-    remaining -= userCount;
-  }
-
-  // Randomly distribute remaining
-  while (remaining > 0) {
-    const idx = faker.number.int({ min: 0, max: userCount - 1 });
-    distribution[idx]++;
-    remaining--;
-  }
-
-  return faker.helpers.shuffle(distribution);
-}
 
 // Generate activity for a single user and track
 export async function generateUserTrackActivity(
@@ -47,13 +19,21 @@ export async function generateUserTrackActivity(
   if (totalPlays === 0 && totalDownloads === 0) return;
 
   const seed = getStringSeed(trackName + userId) * 53; // Base prime for track activity
-  faker.seed(seed);
 
-  // Distribute plays and downloads across users
-  const plays = distributeStats(totalPlays, userCount, seed * 71)[userIndex];
-  const downloads = distributeStats(totalDownloads, userCount, seed * 73)[
+  // Distribute plays and downloads across users. The distribution must be
+  // seeded per track (not per user), so that every user indexes into the same
+  // distribution and the per-user values sum to the track totals.
+  const distributionSeed = getStringSeed(trackName) * 53;
+  const plays = distributeStats(totalPlays, userCount, distributionSeed * 71)[
     userIndex
   ];
+  const downloads = distributeStats(
+    totalDownloads,
+    userCount,
+    distributionSeed * 73
+  )[userIndex];
+
+  faker.seed(seed);
 
   if (plays === 0 && downloads === 0) return;
 
@@ -128,13 +108,19 @@ export async function generateUserStemActivity(
   if (totalPlays === 0 && totalDownloads === 0) return;
 
   const seed = getStringSeed(stemName + userId) * 59; // Prime for stem activity
-  faker.seed(seed);
 
-  // Distribute plays and downloads across users
-  const plays = distributeStats(totalPlays, userCount, seed * 71)[userIndex];
-  const downloads = distributeStats(totalDownloads, userCount, seed * 73)[
+  // Distribute plays and downloads across users (seeded per stem, see above)
+  const distributionSeed = getStringSeed(stemName) * 59;
+  const plays = distributeStats(totalPlays, userCount, distributionSeed * 71)[
     userIndex
   ];
+  const downloads = distributeStats(
+    totalDownloads,
+    userCount,
+    distributionSeed * 73
+  )[userIndex];
+
+  faker.seed(seed);
 
   if (plays === 0 && downloads === 0) return;
 

@@ -57,6 +57,30 @@ async function uploadAudioFile(
   );
 }
 
+const MODULE_FORMATS: ReadonlySet<string> = new Set([
+  SourceFormat.XM,
+  SourceFormat.IT,
+  SourceFormat.S3M,
+  SourceFormat.MOD,
+]);
+
+export function isModuleFormat(format: string | null | undefined): boolean {
+  return !!format && MODULE_FORMATS.has(format);
+}
+
+/**
+ * The job ID for a conversion, so that the same conversion can't be queued
+ * more than once at a time.
+ */
+export function getAudioFileConversionJobId({
+  trackId,
+  type,
+  format,
+  stemId,
+}: AudioFileConversionJob): string {
+  return ["convert", type, trackId, stemId ?? "full", format].join(":");
+}
+
 // Utility function to update audio file conversion status.
 // If audioFileSizeBytes is provided, it will be stored with the track or stem,
 // but it won't be included in the user's storage usage.
@@ -123,7 +147,9 @@ async function updateAudioFileConversionStatus(
 
 // When converting audio files, the file sizes are stored but not included in the user's quota'd storage.
 // Otherwise it would be hard for users to understand how much space they are using as the converted files are temporary.
-async function audioFileConversionProcessor(job: Job<AudioFileConversionJob>) {
+export async function audioFileConversionProcessor(
+  job: Job<AudioFileConversionJob>
+) {
   const { trackId, type, stemId, format } = job.data;
 
   console.log(
@@ -150,15 +176,12 @@ async function audioFileConversionProcessor(job: Job<AudioFileConversionJob>) {
       if (
         !(
           track[sourceUrlProperty] ||
-          ((track.originalFormat === SourceFormat.XM ||
-            track.originalFormat === SourceFormat.IT ||
-            track.originalFormat === SourceFormat.S3M ||
-            track.originalFormat === SourceFormat.MOD) &&
-            track.originalUrl)
+          (isModuleFormat(track.originalFormat) && track.originalUrl)
         )
       ) {
+        const sourceFormat = format === "wav" ? "FLAC" : "WAV";
         throw new Error(
-          `Track ${trackId} has no FLAC or original source ${track.originalFormat} file URL`
+          `Track ${trackId} has no ${sourceFormat} or original source ${track.originalFormat} file URL`
         );
       }
 
@@ -172,7 +195,7 @@ async function audioFileConversionProcessor(job: Job<AudioFileConversionJob>) {
 
       const audioBuffer = await convertToFormat(
         track,
-        track.fullTrackFlacUrl,
+        track[sourceUrlProperty],
         format
       );
 
@@ -193,7 +216,10 @@ async function audioFileConversionProcessor(job: Job<AudioFileConversionJob>) {
         audioFileUrl,
         audioBuffer.length
       );
-    } else if (type === "stem" && stemId) {
+    } else {
+      if (!stemId) {
+        throw new Error("A stem ID is required for stem conversions");
+      }
       const stem = track.stems.find((s) => s.id === stemId);
       if (!stem) {
         throw new Error(`Stem ${stemId} not found`);
@@ -204,11 +230,7 @@ async function audioFileConversionProcessor(job: Job<AudioFileConversionJob>) {
       if (
         !(
           stem[sourceUrlProperty] ||
-          ((track.originalFormat === SourceFormat.XM ||
-            track.originalFormat === SourceFormat.IT ||
-            track.originalFormat === SourceFormat.S3M ||
-            track.originalFormat === SourceFormat.MOD) &&
-            track.originalUrl)
+          (isModuleFormat(track.originalFormat) && track.originalUrl)
         )
       ) {
         const sourceFormat = format === "wav" ? "FLAC" : "WAV";
@@ -251,24 +273,41 @@ async function audioFileConversionProcessor(job: Job<AudioFileConversionJob>) {
       );
     }
 
-    console.log(`WAV conversion completed for track ${trackId}`);
+    console.log(
+      `${format.toUpperCase()} conversion completed for ${
+        stemId ? `stem ${stemId}` : `track ${trackId}`
+      }`
+    );
   } catch (error) {
-    console.error(`Error processing WAV conversion job ${job.id}:`, error);
+    console.error(
+      `Error processing ${format.toUpperCase()} conversion job ${job.id}:`,
+      error
+    );
 
-    if (job.data.type === "full") {
-      await updateAudioFileConversionStatus(
-        "full",
-        job.data.trackId,
-        AudioFileConversionStatus.FAILED,
-        job.data.format
-      );
-    } else if (job.data.type === "stem" && job.data.stemId) {
-      await updateAudioFileConversionStatus(
-        "stem",
-        job.data.stemId,
-        AudioFileConversionStatus.FAILED,
-        job.data.format
-      );
+    // Only mark the conversion as failed once there are no retries left;
+    // until then it is still in progress.
+    const isFinalAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    if (isFinalAttempt) {
+      try {
+        if (type === "full") {
+          await updateAudioFileConversionStatus(
+            "full",
+            trackId,
+            AudioFileConversionStatus.FAILED,
+            format
+          );
+        } else if (stemId) {
+          await updateAudioFileConversionStatus(
+            "stem",
+            stemId,
+            AudioFileConversionStatus.FAILED,
+            format
+          );
+        }
+      } catch (statusError) {
+        // Don't hide the original error
+        console.error("Failed to mark conversion as failed:", statusError);
+      }
     }
 
     throw error;
@@ -296,22 +335,22 @@ export const queueAudioFileConversion = async (
   format: "wav" | "flac",
   stemId?: string
 ) => {
-  const job = await audioFileConversionQueue.add(
-    "convert-audio-file",
-    {
-      trackId,
-      type,
-      format,
-      stemId,
-    },
-    standardJobOptions
-  );
+  const data: AudioFileConversionJob = { trackId, type, format, stemId };
+  // A deterministic job ID means a conversion that's already queued (or
+  // retrying) isn't queued again. Jobs are removed when they finish so the
+  // conversion can be requested again later.
+  const job = await audioFileConversionQueue.add("convert-audio-file", data, {
+    ...standardJobOptions,
+    jobId: getAudioFileConversionJobId(data),
+    removeOnComplete: true,
+    removeOnFail: true,
+  });
 
   return job.id;
 };
 
 // Utility function to convert to WAV from either FLAC or module source
-async function convertToFormat(
+export async function convertToFormat(
   track: {
     originalUrl: string | null;
     originalFormat: string | null;
@@ -330,12 +369,7 @@ async function convertToFormat(
     );
     const sourceBuffer = await downloadFileToBuffer(sourceUrl);
     return convertAudioToFormat(sourceBuffer, format);
-  } else if (
-    (track.originalFormat === SourceFormat.XM ||
-      track.originalFormat === SourceFormat.IT ||
-      track.originalFormat === SourceFormat.MOD) &&
-    track.originalUrl
-  ) {
+  } else if (isModuleFormat(track.originalFormat) && track.originalUrl) {
     console.log(
       `No ${sourceFormat} file found, converting from ${track.originalFormat} to ${format}`
     );
@@ -343,7 +377,7 @@ async function convertToFormat(
 
     const converted = await convertModuleToWAV(
       sourceBuffer,
-      track.originalFormat
+      track.originalFormat as SourceFormat
     );
 
     let wavBuffer: Buffer;
@@ -366,5 +400,7 @@ async function convertToFormat(
     return convertAudioToFormat(wavBuffer, format);
   }
 
-  throw new Error("No valid source found for WAV conversion");
+  throw new Error(
+    `No valid source found for ${format.toUpperCase()} conversion`
+  );
 }

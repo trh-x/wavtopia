@@ -35,11 +35,33 @@ interface WaveformInfo {
   isFullTrack: boolean;
   isMuted: boolean;
   isSoloed: boolean;
+  // Removes the event listeners added when the waveform was registered
+  unsubscribe: () => void;
+}
+
+// Sync threshold in seconds
+const SYNC_THRESHOLD = 0.02;
+
+/**
+ * Seeks a waveform to a time in seconds. Does nothing if the waveform's
+ * duration isn't known yet (e.g. it hasn't loaded), as seekTo takes a
+ * fraction of the duration.
+ */
+export function seekToTime(wavesurfer: WaveSurfer, time: number) {
+  const duration = wavesurfer.getDuration();
+  if (!Number.isFinite(duration) || duration <= 0) return;
+  wavesurfer.seekTo(Math.min(1, Math.max(0, time / duration)));
 }
 
 export function SyncedPlaybackProvider({ children }: { children: ReactNode }) {
   const [isAnyPlaying, setIsAnyPlaying] = useState(false);
-  const [globalPlaybackTime, setGlobalPlaybackTime] = useState(0);
+  const [globalPlaybackTime, setGlobalPlaybackTimeState] = useState(0);
+  // The interval callback needs the latest time, so it's also kept in a ref
+  const globalPlaybackTimeRef = useRef(0);
+  const setGlobalPlaybackTime = useCallback((time: number) => {
+    globalPlaybackTimeRef.current = time;
+    setGlobalPlaybackTimeState(time);
+  }, []);
   const activeWaveformsRef = useRef<Map<WaveSurfer, WaveformInfo>>(new Map());
   const playingWaveformsRef = useRef<Set<WaveSurfer>>(new Set());
   const playbackIntervalRef = useRef<number | null>(null);
@@ -56,69 +78,88 @@ export function SyncedPlaybackProvider({ children }: { children: ReactNode }) {
       const currentTime = firstPlayingWaveform.getCurrentTime();
 
       // Use a 20ms sync threshold
-      if (Math.abs(currentTime - globalPlaybackTime) > 0.02) {
+      if (
+        Math.abs(currentTime - globalPlaybackTimeRef.current) > SYNC_THRESHOLD
+      ) {
         setGlobalPlaybackTime(currentTime);
 
         // Sync other waveforms if they're more than 20ms out of sync
         playingWaveformsRef.current.forEach((wavesurfer) => {
           if (
             wavesurfer !== firstPlayingWaveform &&
-            Math.abs(wavesurfer.getCurrentTime() - currentTime) > 0.02
+            Math.abs(wavesurfer.getCurrentTime() - currentTime) >
+              SYNC_THRESHOLD
           ) {
-            wavesurfer.seekTo(currentTime / wavesurfer.getDuration());
+            seekToTime(wavesurfer, currentTime);
           }
         });
       }
     }
-  }, [globalPlaybackTime]);
+  }, [setGlobalPlaybackTime]);
 
   const registerWaveform = (
     wavesurfer: WaveSurfer,
     { isFullTrack }: { isFullTrack: boolean }
   ) => {
     console.log("Registering waveform", isFullTrack ? "full track" : "stem");
+
+    // Re-registering replaces the previous listeners rather than adding more
+    activeWaveformsRef.current.get(wavesurfer)?.unsubscribe();
+
+    // Sync all waveforms when the user seeks. ("interaction" is only emitted
+    // for user seeks, so the seeks below don't trigger it again.)
+    const unsubscribeInteraction = wavesurfer.on(
+      "interaction",
+      (currentTime: number) => {
+        setGlobalPlaybackTime(currentTime);
+
+        activeWaveformsRef.current.forEach((_, otherWavesurfer) => {
+          if (otherWavesurfer !== wavesurfer) {
+            seekToTime(otherWavesurfer, currentTime);
+          }
+        });
+      }
+    );
+
+    let lastProcessTime = 0;
+    const unsubscribeAudioProcess = wavesurfer.on(
+      "audioprocess",
+      (currentTime: number) => {
+        const now = Date.now();
+        if (now - lastProcessTime < 50) return;
+        lastProcessTime = now;
+
+        setGlobalPlaybackTime(currentTime);
+
+        if (playingWaveformsRef.current.has(wavesurfer)) {
+          activeWaveformsRef.current.forEach((_, otherWavesurfer) => {
+            if (
+              otherWavesurfer !== wavesurfer &&
+              Math.abs(otherWavesurfer.getCurrentTime() - currentTime) >
+                SYNC_THRESHOLD
+            ) {
+              seekToTime(otherWavesurfer, currentTime);
+            }
+          });
+        }
+      }
+    );
+
     activeWaveformsRef.current.set(wavesurfer, {
       wavesurfer,
       isFullTrack,
       isMuted: false,
       isSoloed: false,
-    });
-
-    wavesurfer.on("seek", () => {
-      const currentTime = wavesurfer.getCurrentTime();
-      setGlobalPlaybackTime(currentTime);
-
-      // Always sync on user-initiated seeks
-      activeWaveformsRef.current.forEach((_, otherWavesurfer) => {
-        if (otherWavesurfer !== wavesurfer) {
-          otherWavesurfer.seekTo(currentTime / otherWavesurfer.getDuration());
-        }
-      });
-    });
-
-    let lastProcessTime = 0;
-    wavesurfer.on("audioprocess", (currentTime: number) => {
-      const now = Date.now();
-      if (now - lastProcessTime < 50) return;
-      lastProcessTime = now;
-
-      setGlobalPlaybackTime(currentTime);
-
-      if (playingWaveformsRef.current.has(wavesurfer)) {
-        activeWaveformsRef.current.forEach((_, otherWavesurfer) => {
-          if (
-            otherWavesurfer !== wavesurfer &&
-            Math.abs(otherWavesurfer.getCurrentTime() - currentTime) > 0.02
-          ) {
-            otherWavesurfer.seekTo(currentTime / otherWavesurfer.getDuration());
-          }
-        });
-      }
+      unsubscribe: () => {
+        unsubscribeInteraction();
+        unsubscribeAudioProcess();
+      },
     });
   };
 
   const unregisterWaveform = (wavesurfer: WaveSurfer) => {
     console.log("Unregistering waveform");
+    activeWaveformsRef.current.get(wavesurfer)?.unsubscribe();
     activeWaveformsRef.current.delete(wavesurfer);
     playingWaveformsRef.current.delete(wavesurfer);
 

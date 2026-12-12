@@ -1,0 +1,29 @@
+# Services for the integration test suite (`pnpm test:integration`).
+# Uses non-default ports and tmpfs storage so it doesn't clash with the
+# development services and starts from a clean state every time.
+services:
+  postgres-test:
+    image: postgres:14-alpine
+    environment:
+      POSTGRES_USER: wavtopia
+      POSTGRES_PASSWORD: wavtopia
+      POSTGRES_DB: wavtopia_test
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wavtopia -d wavtopia_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  redis-test:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 15

@@ -4,13 +4,17 @@ import { authenticate } from "../../middleware/auth";
 import { z } from "zod";
 import {
   Prisma,
+  Role,
   Stem,
   TrackStatus,
   updateUserStorage,
 } from "@wavtopia/core-storage";
 import { prisma } from "../../lib/prisma";
 import { authenticateTrackAccess } from "./middleware";
-import { uploadAudioFile } from "../../middleware/upload";
+import {
+  cleanupUploadedFiles,
+  uploadAudioFile,
+} from "../../middleware/upload";
 import { config } from "../../config";
 import { deleteFile } from "../../services/storage";
 
@@ -30,11 +34,65 @@ const updateStemSchema = z.object({
 });
 
 // TODO: DRY this with duplicate functions in codebase
-function isAllowedAudioFormat(format: string | undefined): boolean {
+export function isAllowedAudioFormat(format: string | undefined): boolean {
   if (format === undefined) {
     return false;
   }
   return format === "wav" || format === "flac";
+}
+
+function getFileExtension(filename: string): string | undefined {
+  const dot = filename.lastIndexOf(".");
+  return dot === -1 ? undefined : filename.slice(dot + 1).toLowerCase();
+}
+
+function parseStemData(raw: unknown) {
+  if (raw === undefined || raw === "") {
+    return updateStemSchema.parse({});
+  }
+  if (typeof raw !== "string") {
+    throw new AppError(400, "Invalid request data");
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw new AppError(400, "Invalid request data");
+  }
+  return updateStemSchema.parse(json);
+}
+
+/**
+ * Posts a job to the media service. Throws a 502 if it can't be queued.
+ */
+async function queueMediaJob(path: string, body: unknown): Promise<void> {
+  const mediaServiceUrl = config.services.mediaServiceUrl;
+  if (!mediaServiceUrl) {
+    throw new AppError(500, "Media service URL not configured");
+  }
+
+  let response: globalThis.Response;
+  try {
+    response = await fetch(mediaServiceUrl + path, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    console.error("Error calling media service:", error);
+    throw new AppError(502, "Media service unavailable");
+  }
+
+  if (!response.ok) {
+    console.error(
+      `Media service rejected ${path}:`,
+      response.status,
+      await response.text().catch(() => "")
+    );
+    throw new AppError(502, "Failed to queue media processing");
+  }
 }
 
 // Fork a track
@@ -52,6 +110,7 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
       include: {
         stems: true,
         primaryArtist: true,
+        license: { select: { allowsRemixing: true } },
         genres: {
           include: {
             genre: true,
@@ -89,6 +148,20 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
       }
     }
 
+    // Respect the track's license: only the owner may fork a track whose
+    // license doesn't allow remixing (e.g. No Derivatives, All Rights Reserved).
+    // Tracks without a license (which predate licenses) can still be forked.
+    if (
+      sourceTrack.userId !== req.user!.id &&
+      sourceTrack.license &&
+      !sourceTrack.license.allowsRemixing
+    ) {
+      throw new AppError(
+        403,
+        "This track's license doesn't allow it to be forked"
+      );
+    }
+
     // Create the forked track in a transaction
     const result = await prisma.$transaction(async (tx) => {
       // Create the forked track
@@ -123,7 +196,9 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
           wavSizeBytes: sourceTrack.wavSizeBytes,
           flacSizeBytes: sourceTrack.flacSizeBytes,
           coverArtSizeBytes: sourceTrack.coverArtSizeBytes,
-          totalQuotaSeconds: sourceTrack.totalQuotaSeconds,
+          // The forking user isn't charged for the files shared with the
+          // source track, so nothing must be refunded when the fork is deleted
+          totalQuotaSeconds: 0,
         },
       });
 
@@ -223,11 +298,7 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
 
     res.status(201).json(completeForkedTrack);
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      next(new AppError(400, "Invalid request data"));
-    } else {
-      next(error);
-    }
+    next(error);
   }
 });
 
@@ -238,7 +309,7 @@ router.patch(
   uploadAudioFile,
   async (req, res, next) => {
     try {
-      const data = updateStemSchema.parse(JSON.parse(req.body.data || "{}"));
+      const data = parseStemData(req.body.data);
       const { id: trackId, stemId } = req.params;
 
       // Verify track ownership and that it's a fork
@@ -248,9 +319,6 @@ router.patch(
           userId: req.user!.id,
           status: TrackStatus.ACTIVE,
           isFork: true,
-        },
-        include: {
-          stems: true,
         },
       });
 
@@ -273,24 +341,13 @@ router.patch(
         throw new AppError(404, "Stem not found");
       }
 
-      // Handle file replacement if provided
-      const file = req.file as Express.Multer.File;
-      let stemFileUrl: string | undefined;
-      let stemSizeBytes: number | undefined;
-      let stemFileFormat: string | undefined;
-
-      if (file) {
-        const stemFile = file;
-        stemFileUrl = "file://" + stemFile.path;
-        stemSizeBytes = stemFile.size;
-        stemFileFormat = stemFile.originalname.toLowerCase().split(".").pop();
-
-        if (!isAllowedAudioFormat(stemFileFormat)) {
-          throw new AppError(
-            400,
-            "Only WAV and FLAC files are supported for stem replacement"
-          );
-        }
+      // Validate the replacement file, if provided
+      const file = req.file;
+      if (file && !isAllowedAudioFormat(getFileExtension(file.originalname))) {
+        throw new AppError(
+          400,
+          "Only WAV and FLAC files are supported for stem replacement"
+        );
       }
 
       if (
@@ -306,52 +363,24 @@ router.patch(
         });
       }
 
-      if (stemFileUrl) {
+      if (file) {
         // Call media service to process the uploaded stem file
-        const mediaServiceUrl = config.services.mediaServiceUrl;
-        if (mediaServiceUrl) {
-          try {
-            const response = await fetch(
-              mediaServiceUrl + "/api/media/process-stem",
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  stemId,
-                  stemFileUrl,
-                  stemFileName: file.originalname,
-                  trackId: track.id,
-                  userId: req.user!.id,
-                  operation: "replace_stem",
-                }),
-              }
-            );
-
-            if (!response.ok) {
-              console.error(
-                "Failed to queue stem processing:",
-                await response.text()
-              );
-            } else {
-              console.log("Stem processing queued successfully");
-            }
-          } catch (error) {
-            console.error("Error calling media service:", error);
-          }
-        }
+        await queueMediaJob("/api/media/process-stem", {
+          stemId,
+          stemFileUrl: "file://" + file.path,
+          stemFileName: file.originalname,
+          trackId: track.id,
+          userId: req.user!.id,
+          operation: "replace_stem",
+        });
       }
 
       res.json({
         message: "Stem updated successfully",
       });
     } catch (error) {
-      if (error instanceof z.ZodError) {
-        next(new AppError(400, "Invalid request data"));
-      } else {
-        next(error);
-      }
+      await cleanupUploadedFiles(req);
+      next(error);
     }
   }
 );
@@ -363,7 +392,7 @@ router.post(
   uploadAudioFile,
   async (req, res, next) => {
     try {
-      const data = updateStemSchema.parse(JSON.parse(req.body.data || "{}"));
+      const data = parseStemData(req.body.data);
       const { id: trackId } = req.params;
 
       // Verify track ownership and that it's a fork
@@ -373,9 +402,6 @@ router.post(
           userId: req.user!.id,
           status: TrackStatus.ACTIVE,
           isFork: true,
-        },
-        include: {
-          stems: true,
         },
       });
 
@@ -387,73 +413,64 @@ router.post(
       }
 
       // Check if stem file was provided
-      const file = req.file as Express.Multer.File;
-      if (!file) {
+      const stemFile = req.file;
+      if (!stemFile) {
         throw new AppError(400, "No stem file provided");
       }
 
-      const stemFile = file;
-      const stemFileUrl = "file://" + stemFile.path;
+      if (!isAllowedAudioFormat(getFileExtension(stemFile.originalname))) {
+        throw new AppError(400, "Only WAV and FLAC files are supported for stems");
+      }
 
-      // Get the next index for the new stem
-      const maxIndex = track.stems.reduce(
-        (max, stem) => Math.max(max, stem.index),
-        -1
-      );
-      const nextIndex = maxIndex + 1;
-
-      // Create the new stem
-      const newStem = await prisma.stem.create({
-        data: {
-          index: nextIndex,
-          name: data.name || stemFile.originalname,
-          type: data.type || "audio",
-          trackId: track.id,
-        },
-      });
+      // Create the new stem at the next free index. The index is unique per
+      // track, so retry if a concurrent request takes the same index.
+      let newStem: Stem | undefined;
+      for (let attempt = 0; !newStem; attempt++) {
+        const { _max } = await prisma.stem.aggregate({
+          where: { trackId: track.id },
+          _max: { index: true },
+        });
+        try {
+          newStem = await prisma.stem.create({
+            data: {
+              index: (_max.index ?? -1) + 1,
+              name: data.name || stemFile.originalname,
+              type: data.type || "audio",
+              trackId: track.id,
+            },
+          });
+        } catch (error) {
+          if (
+            attempt < 2 &&
+            error instanceof Prisma.PrismaClientKnownRequestError &&
+            error.code === "P2002"
+          ) {
+            continue;
+          }
+          throw error;
+        }
+      }
 
       // Call media service to process the uploaded stem file
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-      if (mediaServiceUrl) {
-        try {
-          const response = await fetch(
-            mediaServiceUrl + "/api/media/process-stem",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                stemId: newStem.id,
-                stemFileUrl,
-                stemFileName: file.originalname,
-                trackId: track.id,
-                userId: req.user!.id,
-                operation: "add_stem",
-              }),
-            }
-          );
-
-          if (!response.ok) {
-            console.error(
-              "Failed to queue stem processing:",
-              await response.text()
-            );
-          } else {
-            console.log("Stem processing queued successfully");
-          }
-        } catch (error) {
-          console.error("Error calling media service:", error);
-        }
+      try {
+        await queueMediaJob("/api/media/process-stem", {
+          stemId: newStem.id,
+          stemFileUrl: "file://" + stemFile.path,
+          stemFileName: stemFile.originalname,
+          trackId: track.id,
+          userId: req.user!.id,
+          operation: "add_stem",
+        });
+      } catch (error) {
+        // Don't leave behind a stem that will never have any audio
+        await prisma.stem.delete({ where: { id: newStem.id } });
+        throw error;
       }
 
       res.status(201).json(newStem);
     } catch (error) {
-      if (error instanceof z.ZodError) {
-        next(new AppError(400, "Invalid request data"));
-      } else {
-        next(error);
-      }
+      await cleanupUploadedFiles(req);
+      next(error);
     }
   }
 );
@@ -492,9 +509,7 @@ router.patch(
 
       const audioFileUrl = "file://" + file.path;
 
-      const fileExtension = file.originalname.toLowerCase().split(".").pop();
-
-      if (!isAllowedAudioFormat(fileExtension)) {
+      if (!isAllowedAudioFormat(getFileExtension(file.originalname))) {
         throw new AppError(
           400,
           "Only WAV and FLAC files are supported for track audio replacement"
@@ -502,40 +517,16 @@ router.patch(
       }
 
       // Call media service to process the new audio file
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-      if (mediaServiceUrl) {
-        try {
-          const response = await fetch(
-            mediaServiceUrl + "/api/media/replace-full-track",
-            {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify({
-                trackId,
-                audioFileUrl,
-              }),
-            }
-          );
-
-          if (!response.ok) {
-            console.error(
-              "Failed to queue track conversion:",
-              await response.text()
-            );
-          } else {
-            console.log("Track conversion queued successfully");
-          }
-        } catch (error) {
-          console.error("Error calling media service:", error);
-        }
-      }
+      await queueMediaJob("/api/media/replace-full-track", {
+        trackId,
+        audioFileUrl,
+      });
 
       res.json({
         message: "Track audio replaced successfully",
       });
     } catch (error) {
+      await cleanupUploadedFiles(req);
       next(error);
     }
   }
@@ -593,12 +584,14 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
       });
       upstreamStem = upstreamTrack?.stems.find((s) => s.index === stem.index);
     }
+    let ownsStemFiles = false;
     for (const [url, upstreamUrl] of [
       [stem.mp3Url, upstreamStem?.mp3Url],
       [stem.flacUrl, upstreamStem?.flacUrl],
       [stem.wavUrl, upstreamStem?.wavUrl],
     ]) {
       if (url && url !== upstreamUrl) {
+        ownsStemFiles = true;
         try {
           await deleteFile(url);
         } catch (error) {
@@ -610,21 +603,35 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
       }
     }
 
-    // Delete the stem
-    await prisma.stem.delete({
-      where: { id: stemId },
-    });
+    // Only refund quota for stem audio the user uploaded (and was charged for).
+    // Stems shared with the upstream track were never charged to this user.
+    // Quota is charged in whole seconds (see the media service), so the
+    // refund is too.
+    // TODO: Forks of forks can share files with tracks other than the
+    // immediate upstream track.
+    const refundSeconds =
+      ownsStemFiles && stem.duration ? Math.ceil(stem.duration) : 0;
 
-    // FIXME: This secondsChange calculation needs to take into account whether the upstream track belongs to another user,
-    // and the condition needs to consider whether the previous files were actually deleted
-    // Update user storage after deleting stem
-    await updateUserStorage(
-      {
-        userId: req.user!.id,
-        secondsChange: -(stem.duration || 0), // Remove deleted stem duration
-      },
-      prisma
-    );
+    // Delete the stem, and update the track's and the user's quota
+    await prisma.$transaction(async (tx) => {
+      await tx.stem.delete({
+        where: { id: stemId },
+      });
+
+      if (refundSeconds > 0) {
+        await tx.track.update({
+          where: { id: track.id },
+          data: { totalQuotaSeconds: { decrement: refundSeconds } },
+        });
+        await updateUserStorage(
+          {
+            userId: req.user!.id,
+            secondsChange: -refundSeconds,
+          },
+          tx
+        );
+      }
+    });
 
     // Queue track regeneration after stem deletion
     const mediaServiceUrl = config.services.mediaServiceUrl;
@@ -676,9 +683,33 @@ router.get("/:id/forks", authenticateTrackAccess, async (req, res, next) => {
     // If it's a fork, get the original track ID
     const originalTrackId = track.forkedFromId || trackId;
 
-    // Get the original track and all its forks
-    const originalTrack = await prisma.track.findUnique({
-      where: { id: originalTrackId },
+    // Tracks the requester may see: public ones, plus (when logged in) their
+    // own and those shared with them. The user-specific conditions must only
+    // be added when there is a user, as Prisma ignores `undefined` filters,
+    // which would otherwise match every track.
+    const userId = req.user?.id;
+    const visibleTo: Prisma.TrackWhereInput =
+      req.user?.role === Role.ADMIN
+        ? {}
+        : {
+            OR: [
+              { isPublic: true },
+              ...(userId
+                ? [
+                    { userId },
+                    { sharedWith: { some: { userId } } },
+                  ]
+                : []),
+            ],
+          };
+
+    // Get the original track (if the requester may see it) and all its forks
+    const originalTrack = await prisma.track.findFirst({
+      where: {
+        id: originalTrackId,
+        status: TrackStatus.ACTIVE,
+        ...visibleTo,
+      },
       select: {
         id: true,
         title: true,
@@ -699,11 +730,7 @@ router.get("/:id/forks", authenticateTrackAccess, async (req, res, next) => {
       where: {
         forkedFromId: originalTrackId,
         status: TrackStatus.ACTIVE,
-        OR: [
-          { isPublic: true },
-          { userId: req.user?.id },
-          { sharedWith: { some: { userId: req.user?.id } } },
-        ],
+        ...visibleTo,
       },
       select: {
         id: true,

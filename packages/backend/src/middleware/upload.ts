@@ -2,11 +2,12 @@ import multer from "multer";
 import { AppError } from "./errorHandler";
 import path from "path";
 import { Request, Response, NextFunction } from "express";
+import { deleteLocalFile } from "@wavtopia/core-storage";
+import { config } from "../config";
 
 // Configure multer for disk storage
 const storage = multer.diskStorage({
-  // TODO: Specify the destination in the config
-  destination: "/tmp/uploads",
+  destination: config.server.uploadDir,
   filename: (req: Request, file: Express.Multer.File, cb) => {
     const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
     cb(
@@ -73,3 +74,47 @@ export const uploadTrackFiles = upload.fields([
 ]);
 
 export const uploadAudioFile = upload.single("audioFile");
+
+/**
+ * Returns every file multer stored on disk for this request.
+ */
+export function getUploadedFiles(req: Request): Express.Multer.File[] {
+  const files: Express.Multer.File[] = [];
+  if (req.file) files.push(req.file);
+  if (Array.isArray(req.files)) {
+    files.push(...req.files);
+  } else if (req.files) {
+    for (const fieldFiles of Object.values(req.files)) {
+      files.push(...fieldFiles);
+    }
+  }
+  return files;
+}
+
+/**
+ * Deletes every uploaded file for this request from local disk. Used when a
+ * request fails before the files have been handed over to the media service,
+ * so that rejected uploads don't accumulate on disk.
+ */
+export async function cleanupUploadedFiles(req: Request): Promise<void> {
+  await Promise.all(
+    getUploadedFiles(req).map((file) =>
+      deleteLocalFile(file.path).catch((error) => {
+        console.error(`Failed to clean up upload ${file.path}:`, error);
+      })
+    )
+  );
+}
+
+/**
+ * Error-handling middleware that removes any uploaded files before passing
+ * the error on. Mount it after routes that accept uploads.
+ */
+export function cleanupUploadsOnError(
+  err: unknown,
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  cleanupUploadedFiles(req).finally(() => next(err));
+}

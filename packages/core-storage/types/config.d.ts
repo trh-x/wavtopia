@@ -1,4 +1,9 @@
 import { z } from "zod";
+/**
+ * Parses boolean env values: "true", "1", "yes" and "on" (case-insensitive)
+ * are true; anything else is false.
+ */
+export declare const envBoolean: z.ZodEffects<z.ZodBoolean, boolean, unknown>;
 export declare const StorageConfigSchema: z.ZodObject<{
     endpoint: z.ZodDefault<z.ZodString>;
     port: z.ZodDefault<z.ZodNumber>;

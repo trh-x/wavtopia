@@ -1,6 +1,7 @@
 import { Job, Worker } from "bullmq";
 import { config } from "@wavtopia/core-storage";
 import { deleteTrackFiles } from "../track-deletion";
+import { FileCleanupError } from "../storage/deletion";
 import {
   createQueue,
   prisma,
@@ -19,7 +20,7 @@ export const trackDeletionQueue =
 // Set up monitoring
 setupQueueMonitoring(trackDeletionQueue, "Track Deletion");
 
-async function trackDeletionProcessor(job: Job<TrackDeletionJob>) {
+export async function trackDeletionProcessor(job: Job<TrackDeletionJob>) {
   console.log(
     `Processing track deletion job ${
       job.id
@@ -56,20 +57,22 @@ async function trackDeletionProcessor(job: Job<TrackDeletionJob>) {
         `Processing track ${track.id} - Deleting files and cleaning up metadata`
       );
 
-      await prisma.$transaction(async (tx) => {
-        // Delete all associated files for the track
+      // Delete all associated files for the track. This is done before (and
+      // outside of) the metadata transaction, as file deletions with retries
+      // could outlast the transaction's timeout.
+      console.log(
+        `Deleting files for track ${track.id} and its ${track.stems.length} stems`
+      );
+      const trackFailures = await deleteTrackFiles(track);
+      if (trackFailures.length > 0) {
+        failures.push({ trackId: track.id, failures: trackFailures });
         console.log(
-          `Deleting files for track ${track.id} and its ${track.stems.length} stems`
+          `Skipping metadata cleanup for track ${track.id} due to file deletion failures`
         );
-        const trackFailures = await deleteTrackFiles(track);
-        if (trackFailures.length > 0) {
-          failures.push({ trackId: track.id, failures: trackFailures });
-          console.log(
-            `Skipping metadata cleanup for track ${track.id} due to file deletion failures`
-          );
-          return; // Skip metadata cleanup if any files failed
-        }
+        continue; // Skip metadata cleanup if any files failed
+      }
 
+      await prisma.$transaction(async (tx) => {
         // Delete organizational metadata sequentially
         console.log(`Cleaning up metadata for track ${track.id}`);
 
@@ -129,11 +132,16 @@ async function trackDeletionProcessor(job: Job<TrackDeletionJob>) {
           errors: f.failures.map((fail) => fail.error.message),
         }))
       );
-      // We could potentially:
-      // 1. Retry the failed deletions
-      // 2. Move failed tracks to a "failed_deletion" status
-      // 3. Create a cleanup job for later
-      // For now, we'll just log the failures
+
+      // Fail the job so that it's retried. Tracks that were deleted
+      // successfully are no longer PENDING_DELETION, so only the failed
+      // tracks are processed again. Tracks that still fail after the last
+      // attempt stay PENDING_DELETION (visible to admins).
+      throw new FileCleanupError(
+        `Failed to delete files for ${failures.length} track(s): ${failures
+          .map((f) => f.trackId)
+          .join(", ")}`
+      );
     }
 
     console.log(

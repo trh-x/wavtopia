@@ -28,6 +28,7 @@ import {
 } from "./TrackIcons";
 import { EngagementIndicator } from "@/components/engagement/EngagementIndicator";
 import { useRangeSelection } from "@/hooks/useRangeSelection";
+import { formatDuration } from "@/utils/formatDuration";
 
 interface SortOption {
   label: string;
@@ -158,13 +159,6 @@ export function TrackWaveformPlaceholder({
       <span className="text-gray-400 text-sm">Processing audio...</span>
     </div>
   );
-}
-
-function formatDuration(seconds: number | null | undefined): string {
-  if (!seconds) return "--:--";
-  const minutes = Math.floor(seconds / 60);
-  const remainingSeconds = Math.floor(seconds % 60);
-  return `${minutes}:${remainingSeconds.toString().padStart(2, "0")}`;
 }
 
 interface TrackListProps {

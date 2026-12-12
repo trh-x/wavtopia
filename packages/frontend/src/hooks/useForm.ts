@@ -15,9 +15,11 @@ interface UseFormOptions<T extends object> {
   onSubmit: (values: T) => Promise<void>;
 }
 
+const NO_RULES = {};
+
 export function useForm<T extends object>({
   initialValues,
-  validationRules = {},
+  validationRules = NO_RULES as ValidationRules<T>,
   onSubmit,
 }: UseFormOptions<T>) {
   const [values, setValues] = useState<T>(initialValues);
@@ -25,51 +27,64 @@ export function useForm<T extends object>({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
-  const validateField = useCallback(
-    (name: keyof T, value: T[keyof T]) => {
+  // Validates a field against the given form values, returning the error
+  // message for the first rule that fails
+  const getFieldError = useCallback(
+    (name: keyof T, allValues: T): string | undefined => {
       const fieldRules = validationRules[name];
-      if (!fieldRules) return true;
+      if (!fieldRules) return undefined;
 
       for (const rule of fieldRules) {
-        if (!rule.validate(value, values)) {
-          setErrors((prev) => ({ ...prev, [name]: rule.message }));
-          return false;
+        if (!rule.validate(allValues[name], allValues)) {
+          return rule.message;
         }
       }
-
-      setErrors((prev) => ({ ...prev, [name]: undefined }));
-      return true;
+      return undefined;
     },
-    [validationRules, values]
+    [validationRules]
   );
 
   const validateForm = useCallback(() => {
-    let isValid = true;
     const newErrors: Partial<Record<keyof T, string>> = {};
 
-    Object.keys(values).forEach((key) => {
-      const fieldRules = validationRules[key as keyof T];
-      if (!fieldRules) return;
-
-      for (const rule of fieldRules) {
-        if (!rule.validate(values[key as keyof T], values)) {
-          newErrors[key as keyof T] = rule.message;
-          isValid = false;
-          break;
-        }
+    // Validate every field that has rules, even if it isn't in the values
+    const fields = new Set<keyof T>([
+      ...(Object.keys(values) as (keyof T)[]),
+      ...(Object.keys(validationRules) as (keyof T)[]),
+    ]);
+    for (const name of fields) {
+      const error = getFieldError(name, values);
+      if (error) {
+        newErrors[name] = error;
       }
-    });
+    }
 
     setErrors(newErrors);
-    return isValid;
-  }, [validationRules, values]);
+    return Object.keys(newErrors).length === 0;
+  }, [validationRules, values, getFieldError]);
 
   const handleChange = useCallback(
     (name: keyof T, value: T[keyof T]) => {
-      setValues((prev) => ({ ...prev, [name]: value }));
-      validateField(name, value);
+      const newValues = { ...values, [name]: value };
+      setValues(newValues);
+
+      // Re-validate the changed field, and any other field that already has
+      // an error (e.g. a confirmation field that depends on this one), using
+      // the new values
+      setErrors((prev) => {
+        const next: Partial<Record<keyof T, string>> = {};
+        const fields = new Set<keyof T>([
+          name,
+          ...(Object.keys(prev) as (keyof T)[]),
+        ]);
+        for (const field of fields) {
+          const error = getFieldError(field, newValues);
+          if (error) next[field] = error;
+        }
+        return next;
+      });
     },
-    [validateField]
+    [values, getFieldError]
   );
 
   const handleSubmit = useCallback(

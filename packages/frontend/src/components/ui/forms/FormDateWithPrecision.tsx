@@ -17,6 +17,71 @@ interface FormDateWithPrecisionProps extends Omit<FormFieldProps, "label"> {
   max?: string;
 }
 
+function pad2(value: number) {
+  return String(value).padStart(2, "0");
+}
+
+/**
+ * Formats a date for a date input of the given precision. Release dates are
+ * stored as UTC midnight, so they're read in UTC (reading them in local time
+ * would show the previous day/month/year in timezones behind UTC).
+ */
+export function formatDateForInput(
+  value: Date | string | undefined,
+  precision: DatePrecision
+): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const year = date.getUTCFullYear();
+  switch (precision) {
+    case "YEAR":
+      return year.toString();
+    case "MONTH":
+      return `${year}-${pad2(date.getUTCMonth() + 1)}`;
+    case "DAY":
+    default:
+      return `${year}-${pad2(date.getUTCMonth() + 1)}-${pad2(
+        date.getUTCDate()
+      )}`;
+  }
+}
+
+/**
+ * Parses a date input value of the given precision into a UTC midnight date.
+ * Returns undefined for an empty or invalid value.
+ */
+export function parseDateInput(
+  inputValue: string,
+  precision: DatePrecision
+): Date | undefined {
+  if (!inputValue) return undefined;
+
+  let year: number;
+  let month = 1;
+  let day = 1;
+  switch (precision) {
+    case "YEAR":
+      year = Number(inputValue);
+      break;
+    case "MONTH":
+      [year, month] = inputValue.split("-").map(Number);
+      break;
+    case "DAY":
+    default:
+      [year, month, day] = inputValue.split("-").map(Number);
+      break;
+  }
+
+  if (![year, month, day].every(Number.isInteger)) return undefined;
+
+  // Date.UTC maps years 0-99 to 1900-1999, so set the year separately. (This
+  // also lets the user delete digits from a year without it jumping.)
+  const date = new Date(Date.UTC(2000, month - 1, day));
+  date.setUTCFullYear(year);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
 // Note: Date rounding based on precision is handled at the API level.
 // This component only handles display and input collection.
 export function FormDateWithPrecision({
@@ -44,22 +109,7 @@ export function FormDateWithPrecision({
     }
   };
 
-  const formatDateValue = () => {
-    if (!value) return "";
-    const date = new Date(value);
-    switch (precision) {
-      case "YEAR":
-        return date.getFullYear().toString();
-      case "MONTH":
-        return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(
-          2,
-          "0"
-        )}`;
-      case "DAY":
-      default:
-        return date.toISOString().split("T")[0];
-    }
-  };
+  const formatDateValue = () => formatDateForInput(value, precision);
 
   const handleDateChange = (e: ChangeEvent<HTMLInputElement>) => {
     const inputValue = e.target.value;
@@ -68,29 +118,14 @@ export function FormDateWithPrecision({
       return;
     }
 
-    let date: Date;
-    switch (precision) {
-      case "YEAR":
-        // We can't use new Date(parseInt(inputValue, 10)) because it
-        // prevents the user from deleting from a 3 digit year.
-        date = new Date();
-        date.setFullYear(parseInt(inputValue, 10));
-        date.setMonth(0);
-        date.setDate(1);
-        date.setHours(0, 0, 0, 0);
-        break;
-      case "MONTH":
-        const [year, month] = inputValue.split("-").map(Number);
-        date = new Date(year, month - 1, 1);
-        break;
-      case "DAY":
-      default:
-        date = new Date(inputValue);
-        break;
+    const date = parseDateInput(inputValue, precision);
+    if (!date) {
+      return;
     }
 
-    // Don't allow future dates if max is provided
-    if (max && date > new Date(max)) {
+    // Don't allow future dates if max is provided. (Both are UTC midnight.)
+    const maxDate = max ? parseDateInput(max, "DAY") : undefined;
+    if (maxDate && date > maxDate) {
       return;
     }
 
@@ -99,18 +134,7 @@ export function FormDateWithPrecision({
 
   const formatMaxDate = () => {
     if (!max) return undefined;
-    const maxDate = new Date(max);
-    switch (precision) {
-      case "YEAR":
-        return maxDate.getFullYear().toString();
-      case "MONTH":
-        return `${maxDate.getFullYear()}-${String(
-          maxDate.getMonth() + 1
-        ).padStart(2, "0")}`;
-      case "DAY":
-      default:
-        return max;
-    }
+    return formatDateForInput(parseDateInput(max, "DAY"), precision);
   };
 
   return (

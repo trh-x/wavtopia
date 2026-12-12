@@ -16,6 +16,7 @@ import {
   prisma,
   setupQueueMonitoring,
   standardJobOptions,
+  incrementTrackQuotaSeconds,
 } from "./common";
 import { queueTrackRegeneration } from "./track-regeneration-queue";
 
@@ -68,13 +69,51 @@ async function uploadFlacFile(
   );
 }
 
-async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
+/**
+ * Returns the URLs of a stem's audio files that aren't shared with the
+ * corresponding stem of the upstream track (for forks), i.e. the files that
+ * belong to this stem and were charged to its owner.
+ */
+export function getOwnedStemFiles(
+  stem: Pick<Stem, "mp3Url" | "flacUrl" | "wavUrl">,
+  upstreamStem?: Pick<Stem, "mp3Url" | "flacUrl" | "wavUrl">
+): string[] {
+  return [
+    [stem.mp3Url, upstreamStem?.mp3Url],
+    [stem.flacUrl, upstreamStem?.flacUrl],
+    [stem.wavUrl, upstreamStem?.wavUrl],
+  ]
+    .filter(([url, upstreamUrl]) => url && url !== upstreamUrl)
+    .map(([url]) => url as string);
+}
+
+export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
   const { stemId, stemFileUrl, stemFileName, trackId, userId, operation } =
     job.data;
 
   console.log(
     `Processing stem file ${job.id} for stem: ${stemId} (track: ${trackId})`
   );
+
+  // Retrieve the current state of the stem, in order to delete its previous
+  // audio files after it has been updated
+  const prevStem = await prisma.stem.findUnique({
+    where: { id: stemId },
+    include: {
+      track: {
+        select: {
+          id: true,
+          forkedFromId: true,
+        },
+      },
+    },
+  });
+
+  if (!prevStem || prevStem.track.id !== trackId) {
+    throw new Error(`Stem ${stemId} not found on track ${trackId}`);
+  }
+
+  const uploadedFiles: string[] = [];
 
   try {
     // Get the stem file
@@ -109,18 +148,99 @@ async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
     // Convert to MP3 from WAV buffer
     console.log(`Converting stem to MP3: ${stemId}`);
     const kbps = 192; // TODO: Make this configurable
-    const mp3Buffer = await convertWAVToMP3(flacBuffer, kbps);
+    const mp3Buffer = await convertWAVToMP3(wavBuffer, kbps);
     console.log(`MP3 conversion complete for stem: ${stemId}`);
 
     // Upload MP3 file
     const stemName = stemFileName.replace(/\.[^/.]+$/, ""); // Remove extension
     const sanitizedName = stemName.replace(/[^a-zA-Z0-9._-]/g, "_");
     const mp3Url = await uploadMp3File(mp3Buffer, sanitizedName, "stems/");
+    uploadedFiles.push(mp3Url);
     console.log(`MP3 uploaded for stem: ${stemId}`);
 
     // Upload FLAC file
     const flacUrl = await uploadFlacFile(flacBuffer, sanitizedName, "stems/");
+    uploadedFiles.push(flacUrl);
     console.log(`FLAC uploaded for stem: ${stemId}`);
+
+    // Find which of the previous files belonged to this stem (rather than
+    // being shared with the upstream track of a fork)
+    let upstreamStem: Stem | undefined;
+    if (prevStem.track.forkedFromId) {
+      const upstreamTrack = await prisma.track.findUnique({
+        where: { id: prevStem.track.forkedFromId },
+        include: { stems: true },
+      });
+      upstreamStem = upstreamTrack?.stems.find(
+        (s) => s.index === prevStem.index
+      );
+    }
+    const prevOwnedFiles = getOwnedStemFiles(prevStem, upstreamStem);
+
+    // The user is charged for the new audio, and refunded for the previous
+    // audio only if it was theirs (shared upstream audio was never charged).
+    // Quota is charged in whole seconds to match the track's totalQuotaSeconds.
+    const newSeconds = Math.ceil(waveformResult.duration);
+    const prevSeconds =
+      operation === "replace_stem" && prevOwnedFiles.length > 0
+        ? Math.ceil(prevStem.duration ?? 0)
+        : 0;
+    const secondsChange = newSeconds - prevSeconds;
+
+    // Update the stem, the track's quota and the user's storage together
+    const notification = await prisma.$transaction(async (tx) => {
+      await tx.stem.update({
+        where: { id: stemId },
+        data: {
+          mp3Url,
+          wavSizeBytes: null,
+          mp3SizeBytes: mp3Buffer.length,
+          flacSizeBytes: flacBuffer.length,
+          waveformData: waveformResult.peaks,
+          duration: waveformResult.duration,
+          isFlacSource: true,
+          wavUrl: null,
+          flacUrl,
+          // Reset conversion status and timestamps when file is processed
+          wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+          flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+          wavCreatedAt: null,
+          flacCreatedAt: new Date(),
+          wavLastRequestedAt: null,
+          flacLastRequestedAt: null,
+        },
+      });
+
+      if (secondsChange === 0) {
+        return undefined;
+      }
+
+      await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
+
+      const result = await updateUserStorage({ userId, secondsChange }, tx);
+      return result.notification;
+    });
+
+    console.log(`Database update completed for stem: ${stemId}`);
+
+    if (notification) {
+      console.warn(
+        `User ${userId} has exceeded their storage quota. Quota warning: ${notification.message}`
+      );
+    }
+
+    // TODO: DRY this with /:id/stem/:stemId route handler, fullTrackReplacementProcessor
+    // Delete the stem's previous files, but only if they are not referenced by the upstream stem
+    for (const prevUrl of prevOwnedFiles) {
+      try {
+        await deleteFile(prevUrl);
+      } catch (error) {
+        console.error(
+          `Error deleting previous stem audio file ${prevUrl} for stem ${stemId}:`,
+          error
+        );
+      }
+    }
 
     // Delete the local file only after successful processing
     try {
@@ -131,116 +251,6 @@ async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
         `Failed to delete local file for stem ${stemId}, but processing was successful:`,
         deleteError
       );
-    }
-
-    // Retrieve the current state of the stem, in order to delete its audio files after it has been updated
-    const prevStem = await prisma.stem.findUnique({
-      where: { id: stemId },
-      include: {
-        track: {
-          select: {
-            forkedFromId: true,
-          },
-        },
-      },
-    });
-
-    // Update the stem in the database
-    console.log(`Updating stem ${stemId} in database with:`, {
-      mp3Url,
-      mp3SizeBytes: mp3Buffer.length,
-      waveformDataLength: waveformResult.peaks.length,
-      duration: waveformResult.duration,
-      waveformDataSample: waveformResult.peaks.slice(0, 10), // First 10 values for debugging
-    });
-
-    let secondsChange = 0;
-
-    if (operation === "add_stem") {
-      secondsChange = waveformResult.duration;
-    } else if (operation === "replace_stem") {
-      const stem = await prisma.stem.findUnique({
-        where: { id: stemId },
-      });
-      if (!stem) {
-        throw new Error(`Stem ${stemId} not found`);
-      }
-      // FIXME: This secondsChange calculation needs to take into account whether it's a forked
-      // track, where the upstream track belongs to another user
-      secondsChange = waveformResult.duration - (stem.duration || 0);
-    }
-
-    await prisma.stem.update({
-      where: { id: stemId },
-      data: {
-        mp3Url,
-        wavSizeBytes: null,
-        mp3SizeBytes: mp3Buffer.length,
-        flacSizeBytes: flacBuffer.length,
-        waveformData: waveformResult.peaks,
-        duration: waveformResult.duration,
-        isFlacSource: true,
-        wavUrl: null,
-        flacUrl,
-        // Reset conversion status and timestamps when file is processed
-        wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-        flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-        wavCreatedAt: null,
-        flacCreatedAt: new Date(),
-        wavLastRequestedAt: null,
-        flacLastRequestedAt: null,
-      },
-    });
-
-    console.log(`Database update completed for stem: ${stemId}`);
-
-    // TODO: DRY this with /:id/stem/:stemId route handler, fullTrackReplacementProcessor
-    // Delete the stem's previous files, but only if they are not referenced by the upstream stem
-    if (prevStem) {
-      let upstreamStem: Stem | undefined;
-      if (prevStem.track.forkedFromId) {
-        const upstreamTrack = await prisma.track.findUnique({
-          where: { id: prevStem.track.forkedFromId },
-          include: { stems: true },
-        });
-        upstreamStem = upstreamTrack?.stems.find(
-          (s) => s.index === prevStem.index
-        );
-      }
-      for (const [prevUrl, upstreamUrl] of [
-        [prevStem.mp3Url, upstreamStem?.mp3Url],
-        [prevStem.flacUrl, upstreamStem?.flacUrl],
-        [prevStem.wavUrl, upstreamStem?.wavUrl],
-      ]) {
-        if (prevUrl && prevUrl !== upstreamUrl) {
-          try {
-            await deleteFile(prevUrl);
-          } catch (error) {
-            console.error(
-              `Error deleting previous stem audio file ${prevUrl} for stem ${stemId}:`,
-              error
-            );
-          }
-        }
-      }
-    }
-
-    // FIXME: This condition needs to take into account whether the previous files were actually deleted
-    if (secondsChange > 0) {
-      // Update user storage with the actual duration
-      const { notification } = await updateUserStorage(
-        {
-          userId,
-          secondsChange,
-        },
-        prisma
-      );
-
-      if (notification) {
-        console.warn(
-          `User ${userId} has exceeded their storage quota. Quota warning: ${notification.message}`
-        );
-      }
     }
 
     console.log(`Stem processing completed for: ${stemId}`);
@@ -255,33 +265,19 @@ async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
       stemId,
       mp3Url,
       mp3SizeBytes: mp3Buffer.length,
-      waveformData: waveformResult.peaks,
       duration: waveformResult.duration,
       trackRegenerationJobId: jobId,
     };
   } catch (error) {
     console.error(`Error processing stem ${stemId}:`, error);
 
-    // Try to clean up the local file even if processing failed, but don't fail if file doesn't exist
-    try {
-      await deleteLocalFile(stemFileUrl);
-      console.log(
-        `Cleaned up local file for failed stem processing: ${stemId}`
-      );
-    } catch (cleanupError) {
-      // Only log as warning if it's not a "file not found" error
-      if (
-        cleanupError &&
-        typeof cleanupError === "object" &&
-        "code" in cleanupError &&
-        cleanupError.code !== "ENOENT"
-      ) {
-        console.error(
-          `Failed to cleanup local file for stem ${stemId}:`,
-          cleanupError
-        );
-      } else {
-        console.warn(`Local file already deleted for stem ${stemId}`);
+    // Remove anything uploaded by this attempt. The local file is kept so
+    // that the job can be retried.
+    for (const url of uploadedFiles) {
+      try {
+        await deleteFile(url);
+      } catch (cleanupError) {
+        console.error(`Failed to delete uploaded file ${url}:`, cleanupError);
       }
     }
 

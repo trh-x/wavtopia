@@ -5,24 +5,56 @@ import {
   trackConversionQueue,
   queueAudioFileConversion,
   audioFileConversionQueue,
+  audioProcessingQueue,
   queueAudioProcessing,
   queueStemProcessing,
+  stemProcessingQueue,
   fileCleanupQueue,
+  trackRegenerationQueue,
+  trackDeletionQueue,
+  fullTrackReplacementQueue,
 } from "../services/queue";
+import path from "path";
+import { Job } from "bullmq";
+import { config as mediaConfig } from "../config";
 import { queueTrackDeletion } from "../services/queue/track-deletion-queue";
+import { getAudioFileConversionJobId } from "../services/queue/audio-file-conversion-queue";
 import { queueTrackRegeneration } from "../services/queue/track-regeneration-queue";
 import { runCleanupJobNow } from "../services/queue/file-cleanup-queue";
 import { z } from "zod";
 import {
   AudioFileConversionStatus,
-  PrismaService,
-  config,
+  normalizeFilePath,
 } from "@wavtopia/core-storage";
+import { prisma } from "../services/queue/common";
 import { queueFullTrackReplacement } from "../services/queue/full-track-replacement-queue";
 
-const prisma = new PrismaService(config.database).db;
-
 export const router = Router();
+
+/**
+ * Returns true if the URL is a file:// URL (or path) of a file inside the
+ * upload directory. Requests may only refer to uploaded files, as the workers
+ * read the files and then delete them.
+ */
+export function isUploadFileUrl(
+  url: string,
+  uploadDir: string = mediaConfig.server.uploadDir
+): boolean {
+  if (!url.startsWith("file://")) {
+    return false;
+  }
+  const filePath = path.resolve(normalizeFilePath(url));
+  const relative = path.relative(path.resolve(uploadDir), filePath);
+  return (
+    relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)
+  );
+}
+
+const uploadFileUrlSchema = z
+  .string()
+  .refine((url) => isUploadFileUrl(url), {
+    message: "Must be a file in the upload directory",
+  });
 
 const conversionOptionsSchema = z.object({
   trackId: z.string().uuid(),
@@ -33,7 +65,7 @@ const audioProcessingOptionsSchema = z.object({
   stemFiles: z
     .array(
       z.object({
-        url: z.string(),
+        url: uploadFileUrlSchema,
         size: z.number(),
         originalName: z.string(),
         metadata: z.object({
@@ -47,14 +79,38 @@ const audioProcessingOptionsSchema = z.object({
 
 const fullTrackReplacementOptionsSchema = z.object({
   trackId: z.string().uuid(),
-  audioFileUrl: z.string(),
+  audioFileUrl: uploadFileUrlSchema,
 });
 
-const audioFileConversionOptionsSchema = z.object({
-  trackId: z.string().uuid(),
-  type: z.enum(["full", "stem"]),
-  stemId: z.string().uuid().optional(),
-  format: z.enum(["wav", "flac"]),
+const conversionFormatSchema = z.enum(["wav", "flac"]);
+
+const audioFileConversionOptionsSchema = z
+  .object({
+    trackId: z.string().uuid(),
+    type: z.enum(["full", "stem"]),
+    stemId: z.string().uuid().optional(),
+    format: conversionFormatSchema,
+  })
+  .refine((options) => options.type !== "stem" || !!options.stemId, {
+    message: "stemId is required for stem conversions",
+    path: ["stemId"],
+  })
+  .transform((options) =>
+    // A stem ID is meaningless for a full track conversion
+    options.type === "full" ? { ...options, stemId: undefined } : options
+  );
+
+const conversionStatusQuerySchema = z.object({
+  format: conversionFormatSchema,
+});
+
+const cleanupTimeframeSchema = z.object({
+  timeframe: z
+    .object({
+      value: z.number().positive(),
+      unit: z.enum(["days", "hours", "minutes", "seconds"]),
+    })
+    .optional(),
 });
 
 const trackDeletionSchema = z.object({
@@ -63,7 +119,7 @@ const trackDeletionSchema = z.object({
 
 const stemProcessingOptionsSchema = z.object({
   stemId: z.string().uuid(),
-  stemFileUrl: z.string(),
+  stemFileUrl: uploadFileUrlSchema,
   stemFileName: z.string(),
   trackId: z.string().uuid(),
   userId: z.string().uuid(),
@@ -142,11 +198,28 @@ router.post("/replace-full-track", async (req, res, next) => {
   }
 });
 
+const JOB_QUEUES = [
+  trackConversionQueue,
+  audioProcessingQueue,
+  audioFileConversionQueue,
+  stemProcessingQueue,
+  trackRegenerationQueue,
+  fullTrackReplacementQueue,
+  trackDeletionQueue,
+  fileCleanupQueue,
+] as const;
+
 // Get conversion status
 router.get("/status/:jobId", async (req, res, next) => {
   try {
     const { jobId } = req.params;
-    const job = await trackConversionQueue.getJob(jobId);
+
+    // Job IDs are only unique per queue, so look in each queue in turn
+    let job: Job | undefined;
+    for (const queue of JOB_QUEUES) {
+      job = (await queue.getJob(jobId)) as Job | undefined;
+      if (job) break;
+    }
 
     if (!job) {
       throw new AppError(404, "Job not found");
@@ -175,23 +248,31 @@ router.post("/convert-audio", async (req, res, next) => {
   try {
     const options = audioFileConversionOptionsSchema.parse(req.body);
 
-    // Check if track exists and get current status
-    const track = await prisma.track.findUnique({
-      where: { id: options.trackId },
-      select: {
-        wavConversionStatus: options.format === "wav",
-        flacConversionStatus: options.format === "flac",
-      },
-    });
+    const statusProperty =
+      options.format === "wav" ? "wavConversionStatus" : "flacConversionStatus";
 
-    if (!track) {
-      throw new AppError(404, "Track not found");
+    // Check the track (or stem) exists and get its current status
+    let conversionStatus: AudioFileConversionStatus;
+    const statusSelect = { wavConversionStatus: true, flacConversionStatus: true };
+    if (options.type === "stem") {
+      const stem = await prisma.stem.findUnique({
+        where: { id: options.stemId, trackId: options.trackId },
+        select: statusSelect,
+      });
+      if (!stem) {
+        throw new AppError(404, "Stem not found");
+      }
+      conversionStatus = stem[statusProperty];
+    } else {
+      const track = await prisma.track.findUnique({
+        where: { id: options.trackId },
+        select: statusSelect,
+      });
+      if (!track) {
+        throw new AppError(404, "Track not found");
+      }
+      conversionStatus = track[statusProperty];
     }
-
-    const conversionStatus =
-      options.format === "wav"
-        ? track.wavConversionStatus
-        : track.flacConversionStatus;
 
     // If conversion is already in progress, return existing status
     if (conversionStatus === AudioFileConversionStatus.IN_PROGRESS) {
@@ -201,17 +282,10 @@ router.post("/convert-audio", async (req, res, next) => {
       });
     }
 
-    // Check for existing jobs in the queue
-    const activeJobs = await audioFileConversionQueue.getJobs([
-      "active",
-      "waiting",
-    ]);
-    const existingJob = activeJobs.find(
-      (job) =>
-        job.data.trackId === options.trackId &&
-        job.data.type === options.type &&
-        job.data.format === options.format &&
-        job.data.stemId === options.stemId
+    // Check for an existing job for the same conversion (including one
+    // that's waiting to be retried)
+    const existingJob = await audioFileConversionQueue.getJob(
+      getAudioFileConversionJobId(options)
     );
 
     if (existingJob) {
@@ -246,15 +320,14 @@ router.post("/convert-audio", async (req, res, next) => {
 // Get track audio file conversion status
 router.get("/audio-conversion-status/:trackId", async (req, res, next) => {
   try {
-    const { trackId } = req.params;
-    const { format } = req.query;
+    const trackId = z.string().uuid().parse(req.params.trackId);
+    const { format } = conversionStatusQuerySchema.parse(req.query);
+    const statusProperty =
+      format === "wav" ? "wavConversionStatus" : "flacConversionStatus";
 
     const track = await prisma.track.findUnique({
       where: { id: trackId },
-      select: {
-        wavConversionStatus: format === "wav",
-        flacConversionStatus: format === "flac",
-      },
+      select: { [statusProperty]: true },
     });
 
     if (!track) {
@@ -264,10 +337,7 @@ router.get("/audio-conversion-status/:trackId", async (req, res, next) => {
     res.json({
       status: "success",
       data: {
-        conversionStatus:
-          format === "wav"
-            ? track.wavConversionStatus
-            : track.flacConversionStatus,
+        conversionStatus: track[statusProperty],
       },
     });
   } catch (error) {
@@ -278,8 +348,8 @@ router.get("/audio-conversion-status/:trackId", async (req, res, next) => {
 // Get stem audio file conversion status
 router.get("/stem/:stemId/audio-conversion-status", async (req, res, next) => {
   try {
-    const { stemId } = req.params;
-    const { format } = req.query;
+    const stemId = z.string().uuid().parse(req.params.stemId);
+    const { format } = conversionStatusQuerySchema.parse(req.query);
 
     const conversionStatusProperty =
       format === "wav" ? "wavConversionStatus" : "flacConversionStatus";
@@ -307,23 +377,7 @@ router.get("/stem/:stemId/audio-conversion-status", async (req, res, next) => {
 // Trigger file cleanup job on demand
 router.post("/trigger-cleanup", async (req, res, next) => {
   try {
-    const { timeframe } = req.body;
-
-    // Validate timeframe if provided
-    if (timeframe !== undefined) {
-      const { value, unit } = timeframe;
-
-      if (typeof value !== "number" || value <= 0) {
-        throw new AppError(400, "timeframe.value must be a positive number");
-      }
-
-      if (!["days", "hours", "minutes", "seconds"].includes(unit)) {
-        throw new AppError(
-          400,
-          "timeframe.unit must be one of: days, hours, minutes, seconds"
-        );
-      }
-    }
+    const { timeframe } = cleanupTimeframeSchema.parse(req.body ?? {});
 
     const jobId = await runCleanupJobNow(timeframe);
 

@@ -17,7 +17,9 @@ export function useDragAndDrop(onDrop: (files: File[]) => void) {
   const handleDragOut = useCallback((e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    dragCounter.current--;
+    // Never go below 0, e.g. if a drag started inside the element (so there
+    // was no matching dragenter)
+    dragCounter.current = Math.max(0, dragCounter.current - 1);
     if (dragCounter.current === 0) {
       setIsDragging(false);
     }

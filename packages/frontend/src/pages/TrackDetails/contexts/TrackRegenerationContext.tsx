@@ -25,6 +25,7 @@ export function TrackRegenerationProvider({
   // Poll for track regeneration
   useTrackRegenerationPolling({
     trackId: track.id,
+    track,
     isRegenerating: isTrackRegenerating,
     onRegenerationComplete: () => {
       setIsTrackRegenerating(false);
@@ -41,6 +42,15 @@ export function TrackRegenerationProvider({
       queryClient.invalidateQueries({
         queryKey: ["track", track.id],
         refetchType: "active",
+      });
+    },
+    onRegenerationTimeout: () => {
+      setIsTrackRegenerating(false);
+      addToast({
+        type: "error",
+        title: "Track Regeneration",
+        message:
+          "We couldn't confirm that the track has been regenerated. Please refresh the page to check.",
       });
     },
   });

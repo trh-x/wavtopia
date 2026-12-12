@@ -1,7 +1,6 @@
 import { Job, Worker } from "bullmq";
 import {
   SourceFormat,
-  TrackStatus,
   deleteLocalFile,
   updateUserStorage,
 } from "@wavtopia/core-storage";
@@ -10,12 +9,12 @@ import {
   prisma,
   setupQueueMonitoring,
   standardJobOptions,
+  calculateTotalQuotaSeconds,
 } from "./common";
-import { uploadFile, getLocalFile } from "../storage";
+import { uploadFile, getLocalFile, deleteFile } from "../storage";
 import { convertWAVToMP3 } from "../mp3-converter";
 import { generateWaveformData } from "../waveform";
 import { convertAudioToFormat } from "../audio-file-converter";
-import { AppError } from "../../middleware/errorHandler";
 
 // Utility function to upload an MP3 file
 // TODO: DRY this with duplicate functions in codebase
@@ -88,66 +87,91 @@ export async function queueAudioProcessing(
   return job.id!;
 }
 
+async function deleteLocalFiles(urls: (string | null | undefined)[]) {
+  for (const url of urls) {
+    if (!url) continue;
+    try {
+      await deleteLocalFile(url);
+    } catch (error) {
+      console.error(`Failed to delete local file ${url}:`, error);
+    }
+  }
+}
+
+async function deleteUploadedFiles(keys: string[]) {
+  for (const key of keys) {
+    try {
+      await deleteFile(key);
+    } catch (error) {
+      console.error(`Failed to delete uploaded file ${key}:`, error);
+    }
+  }
+}
+
 // Process audio file (WAV/FLAC) - generates MP3 and waveform data
-async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
+export async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
   console.log(`Processing audio job ${job.id} for track: ${job.data.trackId}`);
 
-  try {
-    const { trackId, stemFiles } = job.data;
+  const { trackId, stemFiles = [] } = job.data;
 
-    // First check if track exists
-    const track = await prisma.track.findUnique({
+  // First check if track exists
+  const track = await prisma.track.findUnique({
+    where: { id: trackId },
+  });
+
+  if (!track) {
+    throw new Error(`Track not found: ${trackId}`);
+  }
+
+  if (!track.originalUrl) {
+    throw new Error(`Track ${trackId} has no original file URL`);
+  }
+
+  // Check if this is actually an audio file
+  if (
+    track.originalFormat !== SourceFormat.WAV &&
+    track.originalFormat !== SourceFormat.FLAC
+  ) {
+    throw new Error(`Track ${trackId} is not a WAV or FLAC file`);
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: track.userId },
+  });
+
+  if (!user) {
+    throw new Error(`User not found: ${track.userId}`);
+  }
+
+  // All the local upload files for this track. These are only deleted once
+  // the job has finished, so that it can be retried if any step fails.
+  const localFiles = [
+    track.originalUrl,
+    track.coverArt,
+    ...stemFiles.map((stemFile) => stemFile.url),
+  ];
+
+  if (user.isOverQuota) {
+    await deleteLocalFiles(localFiles);
+
+    console.warn(
+      `User ${track.userId} has exceeded their storage quota. The track will not be converted. The original file and cover art have been cleared.`
+    );
+
+    await prisma.track.update({
       where: { id: trackId },
+      data: {
+        originalUrl: null,
+        coverArt: null,
+      },
     });
 
-    if (!track) {
-      throw new Error(`Track not found: ${trackId}`);
-    }
+    return;
+  }
 
-    if (!track.originalUrl) {
-      throw new Error(`Track ${trackId} has no original file URL`);
-    }
+  const uploadedFiles: string[] = [];
 
-    const user = await prisma.user.findUnique({
-      where: { id: track.userId },
-    });
-
-    if (!user) {
-      throw new Error(`User not found: ${track.userId}`);
-    }
-
-    if (user.isOverQuota) {
-      if (track.originalUrl) {
-        await deleteLocalFile(track.originalUrl);
-      }
-
-      if (track.coverArt) {
-        await deleteLocalFile(track.coverArt);
-      }
-
-      console.warn(
-        `User ${track.userId} has exceeded their storage quota. The track will not be converted. The original file and cover art have been cleared.`
-      );
-
-      await prisma.track.update({
-        where: { id: trackId },
-        data: {
-          originalUrl: null,
-          coverArt: null,
-        },
-      });
-
-      return;
-    }
-
-    // Check if this is actually an audio file
-    if (
-      track.originalFormat !== SourceFormat.WAV &&
-      track.originalFormat !== SourceFormat.FLAC
-    ) {
-      throw new Error(`Track ${trackId} is not a WAV or FLAC file`);
-    }
-
+  try {
     const originalFile = await getLocalFile(track.originalUrl);
     const originalName = track.title.replace(/[^a-zA-Z0-9._-]/g, "_");
 
@@ -157,7 +181,7 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
       const coverArtFile = await getLocalFile(track.coverArt);
       console.log("Uploading cover art...");
       coverArtUrl = await uploadFile(coverArtFile, "covers/");
-      await deleteLocalFile(track.coverArt);
+      uploadedFiles.push(coverArtUrl);
       console.log("Cover art uploaded:", coverArtUrl);
     }
 
@@ -193,6 +217,7 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
       `${originalName}_full`,
       "tracks/"
     );
+    uploadedFiles.push(mp3Url);
     console.log("Full track MP3 uploaded");
 
     const flacUrl = await uploadFlacFile(
@@ -200,31 +225,23 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
       `${originalName}_full`,
       "tracks/"
     );
+    uploadedFiles.push(flacUrl);
     console.log("Full track FLAC uploaded");
 
-    // TODO: Wrap these database operations in a transaction
-
-    // Update track in database
-    await prisma.track.update({
-      where: { id: trackId },
-      data: {
-        originalUrl: null, // fullTrackFlacUrl is the main file URL for audio tracks
-        coverArt: coverArtUrl,
-        fullTrackMp3Url: mp3Url,
-        mp3SizeBytes: mp3Buffer.length,
-        fullTrackFlacUrl: flacUrl,
-        flacSizeBytes: flacBuffer.length,
-        isFlacSource: true,
-        waveformData: waveformResult.peaks,
-        duration: waveformResult.duration,
-      },
-    });
-
-    console.log(`Audio processing completed for track ${trackId}`);
-
     // Process stem files if provided
-    const processedStems: any[] = [];
-    if (stemFiles && stemFiles.length > 0) {
+    const processedStems: {
+      index: number;
+      name: string;
+      type: string;
+      mp3Url: string;
+      mp3SizeBytes: number;
+      flacUrl: string;
+      flacSizeBytes: number;
+      waveformData: number[];
+      duration: number;
+    }[] = [];
+
+    if (stemFiles.length > 0) {
       console.log(`Processing ${stemFiles.length} stem files...`);
 
       for (let i = 0; i < stemFiles.length; i++) {
@@ -280,6 +297,7 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
             stemName,
             "stems/"
           );
+          uploadedFiles.push(stemMp3Url);
 
           // Upload original stem file
           const stemFlacUrl = await uploadFlacFile(
@@ -287,30 +305,17 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
             stemName,
             "stems/"
           );
-
-          // Create stem record in database
-          const stem = await prisma.stem.create({
-            data: {
-              index: i,
-              name: stemFile.metadata.name,
-              type: stemFile.metadata.type,
-              trackId: trackId,
-              mp3Url: stemMp3Url,
-              mp3SizeBytes: stemMp3Buffer.length,
-              flacUrl: stemFlacUrl,
-              flacSizeBytes: stemFlacBuffer.length,
-              waveformData: stemWaveformResult.peaks,
-              duration: stemWaveformResult.duration,
-            },
-          });
-
-          // Clean up temporary stem file
-          await deleteLocalFile(stemFile.url);
+          uploadedFiles.push(stemFlacUrl);
 
           processedStems.push({
-            id: stem.id,
-            name: stem.name,
+            index: processedStems.length,
+            name: stemFile.metadata.name,
+            type: stemFile.metadata.type,
             mp3Url: stemMp3Url,
+            mp3SizeBytes: stemMp3Buffer.length,
+            flacUrl: stemFlacUrl,
+            flacSizeBytes: stemFlacBuffer.length,
+            waveformData: stemWaveformResult.peaks,
             duration: stemWaveformResult.duration,
           });
 
@@ -325,18 +330,43 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
       }
     }
 
-    const totalQuotaSeconds =
-      waveformResult.duration +
-      processedStems.reduce((acc, stem) => acc + stem.duration, 0);
-
-    // Update storage usage and get quota warning
-    const { notification } = await updateUserStorage(
-      {
-        secondsChange: totalQuotaSeconds,
-        userId: user.id,
-      },
-      prisma
+    const totalQuotaSeconds = calculateTotalQuotaSeconds(
+      waveformResult.duration,
+      processedStems.map((stem) => stem.duration)
     );
+
+    // Update the track, its stems and the user's storage usage together
+    const notification = await prisma.$transaction(async (tx) => {
+      await tx.track.update({
+        where: { id: trackId },
+        data: {
+          originalUrl: null, // fullTrackFlacUrl is the main file URL for audio tracks
+          coverArt: coverArtUrl,
+          fullTrackMp3Url: mp3Url,
+          mp3SizeBytes: mp3Buffer.length,
+          fullTrackFlacUrl: flacUrl,
+          flacSizeBytes: flacBuffer.length,
+          isFlacSource: true,
+          waveformData: waveformResult.peaks,
+          duration: waveformResult.duration,
+          totalQuotaSeconds,
+          stems: {
+            create: processedStems,
+          },
+        },
+      });
+
+      const result = await updateUserStorage(
+        {
+          secondsChange: totalQuotaSeconds,
+          userId: user.id,
+        },
+        tx
+      );
+      return result.notification;
+    });
+
+    console.log(`Audio processing completed for track ${trackId}`);
 
     if (notification) {
       console.warn(
@@ -344,30 +374,23 @@ async function audioProcessingProcessor(job: Job<AudioProcessingJob>) {
       );
     }
 
+    // The uploaded copies are now referenced by the track, so the local
+    // upload files (including those of any stems that failed) can be removed
+    await deleteLocalFiles(localFiles);
+
     return {
       trackId,
       status: "completed",
       mp3Url,
-      waveformData: waveformResult.peaks,
       duration: waveformResult.duration,
       stemsProcessed: processedStems.length,
-      stems: processedStems,
     };
   } catch (error) {
-    console.error(
-      `Error processing audio for track ${job.data.trackId}:`,
-      error
-    );
+    console.error(`Error processing audio for track ${trackId}:`, error);
 
-    // Update track status to indicate failure
-    try {
-      await prisma.track.update({
-        where: { id: job.data.trackId },
-        data: { status: TrackStatus.ACTIVE }, // Still mark as active, just without processed files
-      });
-    } catch (dbError) {
-      console.error("Failed to update track status after error:", dbError);
-    }
+    // Remove anything uploaded by this attempt; the local files are kept so
+    // that the job can be retried
+    await deleteUploadedFiles(uploadedFiles);
 
     throw error;
   }

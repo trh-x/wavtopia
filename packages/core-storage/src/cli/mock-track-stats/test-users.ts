@@ -1,4 +1,5 @@
 import { PrismaClient } from ".prisma/client";
+import { hashPassword } from "../../auth";
 
 const prisma = new PrismaClient();
 
@@ -13,13 +14,15 @@ export const TEST_USERS = [
 // Ensure test users exist
 export async function ensureTestUsers() {
   console.log("Ensuring test users exist...");
+  // Passwords must be hashed, otherwise the users can't log in
+  const password = await hashPassword("test123"); // This is just for test data
   for (const user of TEST_USERS) {
     await prisma.user.upsert({
       where: { email: user.email },
       update: {},
       create: {
         ...user,
-        password: "test123", // This is just for test data
+        password,
       },
     });
   }

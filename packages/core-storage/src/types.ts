@@ -48,54 +48,137 @@ export interface PaginationParams {
   limit?: number;
 }
 
+export type CursorSortValue = string | number | Date | null;
+
 export interface SortedCursor {
-  sortValue: string | number | Date;
+  // null is a valid sort value for nullable sort columns (e.g. duration)
+  sortValue: CursorSortValue;
   createdAt: Date;
-  // Note: id is not part of the sort key but is included in the encoded cursor
-  // for record identification and cursor validation
 }
 
+export class InvalidCursorError extends Error {
+  constructor(message = "Invalid cursor") {
+    super(message);
+    this.name = "InvalidCursorError";
+  }
+}
+
+type EncodedCursorPayload = {
+  t: "s" | "n" | "d" | "z"; // string, number, date, null
+  v: string | number | null;
+  c: number; // createdAt (ms)
+  i: string; // id
+};
+
 // TODO: Move these functions out of types.ts
+
+/**
+ * Encodes a pagination cursor as base64 JSON. JSON (rather than a delimited
+ * string) is used so that arbitrary string sort values, e.g. titles containing
+ * ":" or "_", round-trip safely.
+ *
+ * The id is part of the cursor and is used as the final tiebreaker so that
+ * pagination is stable when (sortValue, createdAt) are not unique.
+ */
 export function encodeCursor(
-  sortValue: Date | string | number,
+  sortValue: CursorSortValue,
   id: string,
   createdAt: Date
 ): string {
-  let type = "s"; // string
-  let value = sortValue.toString();
+  let payload: EncodedCursorPayload;
 
-  if (sortValue instanceof Date) {
-    type = "d"; // date
-    value = sortValue.getTime().toString();
+  if (sortValue === null || sortValue === undefined) {
+    payload = { t: "z", v: null, c: createdAt.getTime(), i: id };
+  } else if (sortValue instanceof Date) {
+    payload = { t: "d", v: sortValue.getTime(), c: createdAt.getTime(), i: id };
   } else if (typeof sortValue === "number") {
-    type = "n"; // number
+    payload = { t: "n", v: sortValue, c: createdAt.getTime(), i: id };
+  } else {
+    payload = { t: "s", v: String(sortValue), c: createdAt.getTime(), i: id };
   }
 
-  // We include the id in the cursor string (after the _) for three reasons:
-  // 1. Record identification - helps identify exactly which record was last in the previous page
-  // 2. Cursor validation - allows verifying the cursor points to a record that existed
-  // 3. Future proofing - maintains flexibility to change cursor behavior without changing format
-  return Buffer.from(`${type}:${value}:${createdAt.getTime()}_${id}`).toString(
-    "base64"
-  );
+  return Buffer.from(JSON.stringify(payload)).toString("base64");
 }
 
-// decodeCursor returns both the sort-related fields (in SortedCursor) and the id
-// The id isn't used for ordering but is available for record identification
-export function decodeCursor(cursor: string): SortedCursor & { id: string } {
-  const [encoded, id] = Buffer.from(cursor, "base64").toString().split("_");
-  const [type, value, createdAtMs] = encoded.split(":");
+function decodeLegacyCursor(decoded: string): SortedCursor & { id: string } {
+  // Legacy format: `${type}:${value}:${createdAtMs}_${id}`. The value may itself
+  // contain ":" or "_", so split on the last "_" and the first/last ":".
+  const idSeparator = decoded.lastIndexOf("_");
+  if (idSeparator === -1) throw new InvalidCursorError();
+  const encoded = decoded.slice(0, idSeparator);
+  const id = decoded.slice(idSeparator + 1);
 
+  const firstColon = encoded.indexOf(":");
+  const lastColon = encoded.lastIndexOf(":");
+  if (firstColon === -1 || lastColon === firstColon) {
+    throw new InvalidCursorError();
+  }
+  const type = encoded.slice(0, firstColon);
+  const value = encoded.slice(firstColon + 1, lastColon);
+  const createdAtMs = Number(encoded.slice(lastColon + 1));
+
+  return buildDecodedCursor(type, value, createdAtMs, id);
+}
+
+function buildDecodedCursor(
+  type: string,
+  value: unknown,
+  createdAtMs: unknown,
+  id: unknown
+): SortedCursor & { id: string } {
+  if (typeof id !== "string" || id.length === 0) {
+    throw new InvalidCursorError();
+  }
   const createdAt = new Date(Number(createdAtMs));
+  if (Number.isNaN(createdAt.getTime())) {
+    throw new InvalidCursorError();
+  }
 
   switch (type) {
-    case "d":
-      return { sortValue: new Date(Number(value)), id, createdAt };
-    case "n":
-      return { sortValue: Number(value), id, createdAt };
-    default:
+    case "z":
+      return { sortValue: null, id, createdAt };
+    case "d": {
+      const date = new Date(Number(value));
+      if (Number.isNaN(date.getTime())) throw new InvalidCursorError();
+      return { sortValue: date, id, createdAt };
+    }
+    case "n": {
+      const num = Number(value);
+      if (!Number.isFinite(num)) throw new InvalidCursorError();
+      return { sortValue: num, id, createdAt };
+    }
+    case "s":
+      if (typeof value !== "string") throw new InvalidCursorError();
       return { sortValue: value, id, createdAt };
+    default:
+      throw new InvalidCursorError();
   }
+}
+
+/**
+ * Decodes a cursor produced by encodeCursor. Throws InvalidCursorError if the
+ * cursor is malformed. Cursors in the legacy delimited format are still
+ * accepted.
+ */
+export function decodeCursor(cursor: string): SortedCursor & { id: string } {
+  const decoded = Buffer.from(cursor, "base64").toString();
+
+  if (decoded.startsWith("{")) {
+    let payload: Partial<EncodedCursorPayload>;
+    try {
+      payload = JSON.parse(decoded);
+    } catch {
+      throw new InvalidCursorError();
+    }
+    return buildDecodedCursor(
+      String(payload.t),
+      payload.v,
+      payload.c,
+      payload.i
+    );
+  }
+
+  return decodeLegacyCursor(decoded);
 }
 
 export type TrackUsageResponse = Prisma.TrackEventGetPayload<{

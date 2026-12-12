@@ -4,8 +4,11 @@ declare module "wavesurfer.js" {
     play: () => void;
     pause: () => void;
     finish: () => void;
-    seek: () => void;
     audioprocess: (time: number) => void;
+    // Note: wavesurfer.js v7 has no "seek" event. "seeking" is emitted for
+    // every seek (including seekTo calls), "interaction" only for user seeks.
+    seeking: (time: number) => void;
+    interaction: (newTime: number) => void;
 
     // Loading events
     loading: (percent: number) => void;
@@ -54,11 +57,11 @@ declare module "wavesurfer.js" {
     seekTo(progress: number): void;
     setTime(seconds: number): void;
 
-    // Event handling
+    // Event handling. `on` returns an unsubscribe function.
     on<K extends keyof WaveSurferEvents>(
       event: K,
       callback: WaveSurferEvents[K]
-    ): void;
+    ): () => void;
     un<K extends keyof WaveSurferEvents>(
       event: K,
       callback: WaveSurferEvents[K]

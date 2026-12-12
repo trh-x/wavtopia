@@ -1,167 +1,81 @@
-import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Track } from "@/types";
 import { useToasts } from "./useToasts";
+import { useTrackPolling } from "./useTrackPolling";
 
 interface UseTrackAudioProcessingPollingProps {
   trackId: string;
   isProcessing: boolean;
+  /**
+   * The track before its audio was replaced. Processing is complete once the
+   * track's audio differs from this.
+   */
+  track?: Pick<Track, "waveformData" | "fullTrackMp3Url"> | null;
   onProcessingComplete?: () => void;
 }
 
-// Global polling registry to prevent multiple polling for the same track
-const audioPollingRegistry = new Map<
-  string,
-  { intervalId: NodeJS.Timeout; isActive: boolean }
->();
+/**
+ * Returns true if the track has new audio (a new waveform or MP3) compared
+ * with the baseline, and a duration.
+ */
+export function hasNewTrackAudio(
+  track: Pick<Track, "waveformData" | "fullTrackMp3Url" | "duration">,
+  baseline: Pick<Track, "waveformData" | "fullTrackMp3Url"> | null | undefined
+): boolean {
+  const hasNewWaveformData =
+    !!track.waveformData?.length &&
+    JSON.stringify(track.waveformData) !==
+      JSON.stringify(baseline?.waveformData ?? null);
+  const hasNewMp3Url =
+    !!track.fullTrackMp3Url &&
+    track.fullTrackMp3Url !== baseline?.fullTrackMp3Url;
+  const hasDuration = !!track.duration && track.duration > 0;
+
+  return (hasNewWaveformData || hasNewMp3Url) && hasDuration;
+}
 
 export function useTrackAudioProcessingPolling({
   trackId,
   isProcessing,
+  track,
   onProcessingComplete,
 }: UseTrackAudioProcessingPollingProps) {
   const queryClient = useQueryClient();
   const { addToast } = useToasts();
-  const initialTrackDataRef = useRef<{
-    waveformData: number[] | null;
-    fullTrackMp3Url: string | null;
-    fullTrackWavUrl: string | null;
-    fullTrackFlacUrl: string | null;
-    duration: number | null;
-    wavConversionStatus: string | null;
-    flacConversionStatus: string | null;
-  } | null>(null);
 
-  useEffect(() => {
-    if (isProcessing && !audioPollingRegistry.has(trackId)) {
-      const checkProcessingStatus = async () => {
-        try {
-          const registry = audioPollingRegistry.get(trackId);
-          if (!registry || !registry.isActive) {
-            return;
-          }
+  return useTrackPolling({
+    pollKey: `audio:${trackId}`,
+    trackId,
+    enabled: isProcessing,
+    baseline: track ?? null,
+    isComplete: hasNewTrackAudio,
+    intervalMs: 3000,
+    onComplete: () => {
+      // Show success toast
+      addToast({
+        type: "success",
+        title: "Audio Processing Complete",
+        message:
+          "The track audio has been successfully processed and the waveform has been updated.",
+      });
 
-          // Get auth token from localStorage directly to avoid dependencies
-          const token = localStorage.getItem("wavtopia:auth:token");
-          if (!token) {
-            return;
-          }
+      // Invalidate and refetch track data to get the new waveform
+      queryClient.invalidateQueries({
+        queryKey: ["track", trackId],
+        refetchType: "active",
+      });
 
-          const response = await fetch(
-            `/api/track/${trackId}?_t=${Date.now()}`,
-            {
-              headers: {
-                Authorization: `Bearer ${token}`,
-                "Cache-Control": "no-cache",
-              },
-            }
-          );
-
-          if (response.ok) {
-            const trackData: Track = await response.json();
-
-            // Initialize reference data on first call
-            if (!initialTrackDataRef.current) {
-              initialTrackDataRef.current = {
-                waveformData: trackData.waveformData,
-                fullTrackMp3Url: trackData.fullTrackMp3Url,
-                fullTrackWavUrl: trackData.fullTrackWavUrl,
-                fullTrackFlacUrl: trackData.fullTrackFlacUrl,
-                duration: trackData.duration,
-                wavConversionStatus: (trackData as any).wavConversionStatus,
-                flacConversionStatus: (trackData as any).flacConversionStatus,
-              };
-              // Don't return immediately - continue to check if processing already happened
-            }
-
-            const initial = initialTrackDataRef.current;
-
-            // Check if audio processing is complete by looking for changes
-            const hasNewWaveformData =
-              trackData.waveformData &&
-              JSON.stringify(trackData.waveformData) !==
-                JSON.stringify(initial.waveformData);
-
-            const hasNewMp3Url =
-              trackData.fullTrackMp3Url &&
-              trackData.fullTrackMp3Url !== initial.fullTrackMp3Url;
-
-            const hasDuration = trackData.duration && trackData.duration > 0;
-
-            // Audio processing is complete when we have new audio data and duration
-            // Focus on the key indicators: waveform data and MP3 URL changes
-            const hasNewAudioData = hasNewWaveformData || hasNewMp3Url;
-
-            if (hasNewAudioData && hasDuration) {
-              // Stop polling
-              const registry = audioPollingRegistry.get(trackId);
-              if (registry) {
-                registry.isActive = false;
-                clearInterval(registry.intervalId);
-                audioPollingRegistry.delete(trackId);
-              }
-
-              // Show success toast
-              addToast({
-                type: "success",
-                title: "Audio Processing Complete",
-                message:
-                  "The track audio has been successfully processed and the waveform has been updated.",
-              });
-
-              // Invalidate and refetch track data to get the new waveform
-              queryClient.invalidateQueries({
-                queryKey: ["track", trackId],
-                refetchType: "active",
-              });
-
-              // Trigger completion callback
-              onProcessingComplete?.();
-            }
-          } else {
-            console.error(`Failed to fetch track data: ${response.status}`);
-          }
-        } catch (error) {
-          console.error("Track audio processing polling error:", error);
-        }
-      };
-
-      // Create independent polling - check every 3 seconds
-      const intervalId = setInterval(checkProcessingStatus, 3000);
-      audioPollingRegistry.set(trackId, { intervalId, isActive: true });
-
-      // Check immediately
-      checkProcessingStatus();
-    }
-
-    return () => {
-      // Cleanup only when component unmounts or isProcessing changes
-      const registry = audioPollingRegistry.get(trackId);
-      if (registry) {
-        registry.isActive = false;
-        clearInterval(registry.intervalId);
-        audioPollingRegistry.delete(trackId);
-      }
-    };
-  }, [isProcessing, trackId, queryClient, addToast, onProcessingComplete]);
-
-  useEffect(() => {
-    // Stop polling when isProcessing becomes false
-    if (!isProcessing) {
-      const registry = audioPollingRegistry.get(trackId);
-      if (registry) {
-        registry.isActive = false;
-        clearInterval(registry.intervalId);
-        audioPollingRegistry.delete(trackId);
-      }
-      // Reset the reference when stopping
-      initialTrackDataRef.current = null;
-    }
-  }, [isProcessing, trackId]);
-
-  const isPolling = audioPollingRegistry.has(trackId);
-
-  return {
-    isPolling,
-  };
+      // Trigger completion callback
+      onProcessingComplete?.();
+    },
+    onGiveUp: () => {
+      addToast({
+        type: "error",
+        title: "Audio Processing",
+        message:
+          "We couldn't confirm that the track audio has been processed. Please refresh the page to check.",
+      });
+      onProcessingComplete?.();
+    },
+  });
 }

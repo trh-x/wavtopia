@@ -1,5 +1,12 @@
-import { api } from "@/api/client";
-import { createContext, useContext, useState, useEffect } from "react";
+import { api, apiEvents, ApiError } from "@/api/client";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { useNavigate } from "react-router-dom";
 import { auth } from "@/utils/auth";
 
@@ -33,6 +40,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
 
   useEffect(() => {
+    let cancelled = false;
+
     async function loadUser() {
       const token = auth.getToken();
       if (!token) {
@@ -42,30 +51,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       try {
         const data = await api.auth.me(token);
-        setUser(data.user);
+        if (!cancelled) setUser(data.user);
       } catch (error) {
-        auth.removeToken();
+        // Only forget the token if it was rejected. A network error or server
+        // error doesn't mean the token is invalid.
+        if (
+          error instanceof ApiError &&
+          (error.status === 401 || error.status === 403)
+        ) {
+          auth.removeToken();
+        }
       } finally {
-        setIsLoading(false);
+        if (!cancelled) setIsLoading(false);
       }
     }
 
     loadUser();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const login = (token: string, userData: User) => {
+  // If any request finds the token has been rejected (e.g. it expired), the
+  // user is no longer logged in. (The API client removes the token.)
+  useEffect(
+    () =>
+      apiEvents.onUnauthorized(() => {
+        setUser(null);
+      }),
+    []
+  );
+
+  const login = useCallback((token: string, userData: User) => {
     auth.setToken(token);
     setUser(userData);
-  };
+  }, []);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     auth.removeToken();
     setUser(null);
     navigate("/login");
-  };
+  }, [navigate]);
+
+  const value = useMemo(
+    () => ({ user, isLoading, login, logout }),
+    [user, isLoading, login, logout]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, logout }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

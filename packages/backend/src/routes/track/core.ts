@@ -1,7 +1,11 @@
 import { Router } from "express";
 import { AppError } from "../../middleware/errorHandler";
 import { authenticate } from "../../middleware/auth";
-import { checkStorageQuota, uploadTrackFiles } from "../../middleware/upload";
+import {
+  checkStorageQuota,
+  cleanupUploadedFiles,
+  uploadTrackFiles,
+} from "../../middleware/upload";
 import { uploadFile } from "../../services/storage";
 import { z } from "zod";
 import {
@@ -15,7 +19,7 @@ import {
 import { prisma } from "../../lib/prisma";
 import { config } from "../../config";
 import { findOrCreateByName } from "../../utils/entityManagement";
-import { authenticateTrackAccess } from "./middleware";
+import { authenticateTrackAccess, canManageTrack } from "./middleware";
 import { DatePrecision } from "@wavtopia/core-storage";
 
 // TODO: Extend Request type to include user property
@@ -28,12 +32,44 @@ const stemMetadataSchema = z.object({
   type: z.string().optional().default("audio"),
 });
 
+const SOURCE_FORMATS_BY_EXTENSION: Readonly<Record<string, SourceFormat>> = {
+  xm: SourceFormat.XM,
+  it: SourceFormat.IT,
+  s3m: SourceFormat.S3M,
+  mod: SourceFormat.MOD,
+  wav: SourceFormat.WAV,
+  flac: SourceFormat.FLAC,
+};
+
+/**
+ * Maps a format string (e.g. "xm", "XM", ".wav") to a SourceFormat, or
+ * returns undefined if it isn't a supported format.
+ */
+export function parseSourceFormat(format: string): SourceFormat | undefined {
+  const key = format.trim().toLowerCase().replace(/^\./, "");
+  return Object.prototype.hasOwnProperty.call(SOURCE_FORMATS_BY_EXTENSION, key)
+    ? SOURCE_FORMATS_BY_EXTENSION[key]
+    : undefined;
+}
+
 // Schema for track creation/update
 export const trackSchema = z.object({
-  title: z.string().min(1),
-  primaryArtistName: z.string().min(1),
-  // TODO: originalFormat: z.nativeEnum(SourceFormat),
-  originalFormat: z.string().min(1),
+  title: z.string().trim().min(1),
+  primaryArtistName: z.string().trim().min(1),
+  originalFormat: z
+    .string()
+    .min(1)
+    .transform((format, ctx) => {
+      const sourceFormat = parseSourceFormat(format);
+      if (!sourceFormat) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Invalid original format: ${format}`,
+        });
+        return z.NEVER;
+      }
+      return sourceFormat;
+    }),
   metadata: z.record(z.unknown()).optional(),
   isPublic: z.boolean().optional(),
   // Musical Information
@@ -46,7 +82,7 @@ export const trackSchema = z.object({
   // Metadata
   description: z.string().optional(),
   // Classification/Taxonomy
-  genreNames: z.array(z.string()).optional(),
+  genreNames: z.array(z.string().trim().min(1)).optional(),
   // License
   licenseId: z.string().uuid("License ID must be a valid UUID"),
   // Stem metadata (for WAV/FLAC uploads with stems)
@@ -58,18 +94,24 @@ router.get("/:id", authenticateTrackAccess, async (req, res, next) => {
   try {
     const baseTrack = (req as any).track;
 
+    // Only the owner (or an admin) may see who the track is shared with, and
+    // email addresses are never exposed to other users.
+    const canManage = canManageTrack(req.user, baseTrack);
     const trackUser = req.user?.id === baseTrack.userId && req.user;
 
-    const transactions = [
+    // Execute all queries as a single transaction without referencing the tracks table
+    // This sends all queries to the database in a single round trip
+    const [stems, sharedUsers, owner] = await prisma.$transaction([
       // Get stems directly by trackId
       prisma.stem.findMany({
         where: { trackId: baseTrack.id },
+        orderBy: { index: "asc" },
       }),
 
       // Get shared users directly by trackId
       // TODO: Modify the UI so shared users are retrieved on demand
       prisma.trackShare.findMany({
-        where: { trackId: baseTrack.id },
+        where: canManage ? { trackId: baseTrack.id } : { id: { in: [] } },
         select: {
           id: true,
           userId: true,
@@ -83,39 +125,30 @@ router.get("/:id", authenticateTrackAccess, async (req, res, next) => {
         },
       }),
 
-      // Include a request for the track owner if the user is not already selected
-      ...(trackUser
-        ? []
-        : [
-            prisma.user.findUnique({
-              where: { id: baseTrack.userId },
-              select: {
-                id: true,
-                username: true,
-                email: true,
-              },
-            }),
-          ]),
-    ];
+      prisma.user.findUnique({
+        where: { id: baseTrack.userId },
+        select: {
+          id: true,
+          username: true,
+          email: true,
+        },
+      }),
+    ]);
 
-    // Execute all queries as a single transaction without referencing the tracks table
-    // This sends all queries to the database in a single round trip
-    const [stems, sharedUsers, maybeUser] = await prisma.$transaction(
-      transactions
-    );
-
-    const user = trackUser || maybeUser;
-
-    if (!user) {
+    if (!owner) {
       return next(new AppError(404, "Track owner not found"));
     }
+
+    const user = trackUser
+      ? owner
+      : { id: owner.id, username: owner.username };
 
     // Combine everything into the final response
     const fullTrack = {
       ...baseTrack,
       user,
       stems,
-      sharedWith: sharedUsers,
+      ...(canManage && { sharedWith: sharedUsers }),
     };
 
     res.json(fullTrack);
@@ -128,8 +161,11 @@ router.get("/:id", authenticateTrackAccess, async (req, res, next) => {
 async function findOrCreateGenres(genreNames: string[]) {
   if (!genreNames.length) return [];
 
-  // Deduplicate input array
-  const uniqueGenres = [...new Set(genreNames)];
+  // Normalise and deduplicate input array
+  const uniqueGenres = [
+    ...new Set(genreNames.map((name) => name.trim()).filter(Boolean)),
+  ];
+  if (!uniqueGenres.length) return [];
 
   // First, find all existing genres in a single query
   const existingGenres = await prisma.genre.findMany({
@@ -146,53 +182,72 @@ async function findOrCreateGenres(genreNames: string[]) {
     (name) => !existingGenreNames.includes(name)
   );
 
-  // Create missing genres in a single transaction
+  // Create missing genres. skipDuplicates handles a concurrent request
+  // creating the same genre, after which we re-read them.
   let newGenres: Genre[] = [];
   if (genresToCreate.length > 0) {
-    newGenres = await prisma.$transaction(
-      genresToCreate.map((name) =>
-        prisma.genre.create({
-          data: { name },
-        })
-      )
-    );
+    await prisma.genre.createMany({
+      data: genresToCreate.map((name) => ({ name })),
+      skipDuplicates: true,
+    });
+    newGenres = await prisma.genre.findMany({
+      where: { name: { in: genresToCreate } },
+    });
   }
 
   // Return combined results
   return [...existingGenres, ...newGenres];
 }
 
-// Add helper function to round date based on precision
-function roundDateByPrecision(
+/**
+ * Rounds a date down to the start of its year/month/day (in UTC) according to
+ * the precision. Dates are stored as UTC midnight so that they don't depend on
+ * the server's timezone.
+ */
+export function roundDateByPrecision(
   date: Date | undefined,
   precision: DatePrecision | undefined
 ): Date | undefined {
-  if (!date || !precision) return date;
+  if (!date) return date;
 
-  const roundedDate = new Date(date);
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth();
+  const day = date.getUTCDate();
 
-  switch (precision) {
-    case "YEAR":
-      roundedDate.setMonth(0);
-      roundedDate.setDate(1);
-      break;
-    case "MONTH":
-      roundedDate.setDate(1);
-      break;
-    case "DAY":
-      // No rounding needed
-      break;
+  switch (precision ?? DatePrecision.DAY) {
+    case DatePrecision.YEAR:
+      return new Date(Date.UTC(year, 0, 1));
+    case DatePrecision.MONTH:
+      return new Date(Date.UTC(year, month, 1));
+    case DatePrecision.DAY:
+    default:
+      return new Date(Date.UTC(year, month, day));
   }
-
-  // Clear time portion
-  roundedDate.setHours(0, 0, 0, 0);
-  return roundedDate;
 }
 
-function isAudioFormat(originalFormat: SourceFormat) {
+export function isAudioFormat(originalFormat: SourceFormat) {
   return (
     originalFormat === SourceFormat.WAV || originalFormat === SourceFormat.FLAC
   );
+}
+
+/**
+ * Parses the JSON-encoded `data` field of a multipart upload. Returns a 400
+ * if it is missing or isn't valid JSON.
+ */
+function parseMultipartData(raw: unknown): unknown {
+  if (typeof raw !== "string") {
+    throw new AppError(400, "Missing track data");
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new AppError(400, "Track data must be valid JSON");
+  }
+}
+
+function toFileUrl(file: Express.Multer.File): string {
+  return "file://" + file.path;
 }
 
 // Create track with files
@@ -202,84 +257,35 @@ router.post(
   checkStorageQuota,
   uploadTrackFiles,
   async (req, res, next) => {
-    try {
-      const data = trackSchema.parse(JSON.parse(req.body.data));
-      const files = req.files as { [fieldname: string]: Express.Multer.File[] };
+    // Until the files have been handed over to the media service, any failure
+    // must remove the uploaded files from disk.
+    let filesHandedOver = false;
 
-      if (!files.original?.[0]) {
+    try {
+      const data = trackSchema.parse(parseMultipartData(req.body.data));
+      const files = (req.files ?? {}) as {
+        [fieldname: string]: Express.Multer.File[];
+      };
+
+      const originalFile = files.original?.[0];
+      if (!originalFile) {
         throw new AppError(400, "No track file provided");
       }
 
-      if (req.user?.isOverQuota) {
-        throw new AppError(
-          400,
-          "You have reached your storage quota. Please free up some space to continue uploading."
-          // TODO: ", or upgrade your account."
-        );
-      }
+      const originalFormat = data.originalFormat;
+      const originalFileUrl = toFileUrl(originalFile);
 
-      console.log("Starting track upload process...");
-      console.log("Files received:", {
-        original: files.original?.[0]?.originalname,
-        coverArt: files.coverArt?.[0]?.originalname,
-        stems: files.stems?.map((f) => f.originalname) || [],
-      });
+      // Cover art if provided (stored on disk at this point)
+      const coverArtFile = files.coverArt?.[0];
+      const coverArtUrl = coverArtFile ? toFileUrl(coverArtFile) : undefined;
+      const coverArtSizeBytes = coverArtFile?.size;
 
-      const originalFile = files.original[0];
-      const originalSizeBytes = originalFile.size;
-
-      // The original file is stored on disk at this point
-      const originalFileUrl = "file://" + originalFile.path;
-      console.log("Original file URL:", originalFileUrl);
-      console.log("Original file size:", originalSizeBytes, "bytes");
-
-      // Store cover art if provided
-      let coverArtUrl: string | undefined;
-      let coverArtSizeBytes: number | undefined;
-      if (files.coverArt?.[0]) {
-        // The cover art is stored on disk at this point
-        coverArtUrl = "file://" + files.coverArt[0].path;
-        coverArtSizeBytes = files.coverArt[0].size;
-        console.log("Cover art URL:", coverArtUrl);
-        console.log("Cover art size:", coverArtSizeBytes, "bytes");
-      }
-
-      // Store stem files if provided (for WAV/FLAC uploads)
-      const stemFiles: { url: string; size: number; originalName: string }[] =
-        [];
-      if (files.stems) {
-        for (const stemFile of files.stems) {
-          const stemUrl = "file://" + stemFile.path;
-          stemFiles.push({
-            url: stemUrl,
-            size: stemFile.size,
-            originalName: stemFile.originalname,
-          });
-          console.log(
-            "Stem file:",
-            stemFile.originalname,
-            "Size:",
-            stemFile.size,
-            "bytes"
-          );
-        }
-      }
-
-      const originalFormat = {
-        xm: SourceFormat.XM,
-        it: SourceFormat.IT,
-        s3m: SourceFormat.S3M,
-        mod: SourceFormat.MOD,
-        wav: SourceFormat.WAV,
-        flac: SourceFormat.FLAC,
-      }[data.originalFormat];
-
-      if (!originalFormat) {
-        throw new AppError(
-          400,
-          `Invalid original format: ${data.originalFormat}`
-        );
-      }
+      // Stem files if provided (for WAV/FLAC uploads)
+      const stemFiles = (files.stems ?? []).map((stemFile) => ({
+        url: toFileUrl(stemFile),
+        size: stemFile.size,
+        originalName: stemFile.originalname,
+      }));
 
       // Validate stem files are only provided for WAV/FLAC tracks
       if (stemFiles.length > 0) {
@@ -302,23 +308,31 @@ router.post(
         }
       }
 
-      console.log("Creating database record...");
+      const mediaServiceUrl = config.services.mediaServiceUrl;
+      if (!mediaServiceUrl) {
+        throw new AppError(500, "Media service URL not configured");
+      }
+
+      const primaryArtist = await findOrCreateByName(
+        "artist",
+        data.primaryArtistName
+      );
+
+      const genres = await findOrCreateGenres(data.genreNames || []);
+
+      const releaseDatePrecision = data.releaseDate
+        ? data.releaseDatePrecision ?? DatePrecision.DAY
+        : undefined;
+
+      let track;
       try {
-        const primaryArtist = await findOrCreateByName(
-          "artist",
-          data.primaryArtistName
-        );
-
-        const genres = await findOrCreateGenres(data.genreNames || []);
-
-        // Create track and update storage usage in a transaction
-        const track = await prisma.track.create({
+        track = await prisma.track.create({
           data: {
             title: data.title,
             primaryArtistId: primaryArtist.id,
             originalFormat,
             originalUrl: originalFileUrl,
-            originalSizeBytes,
+            originalSizeBytes: originalFile.size,
             coverArt: coverArtUrl,
             coverArtSizeBytes,
             metadata: data.metadata as Prisma.InputJsonValue,
@@ -329,16 +343,16 @@ router.post(
             isPublic: data.isPublic,
             description: data.description,
             licenseId: data.licenseId,
-            ...(data.releaseDate && data.releaseDatePrecision
+            ...(data.releaseDate
               ? {
                   releaseDate: roundDateByPrecision(
                     new Date(data.releaseDate),
-                    data.releaseDatePrecision
+                    releaseDatePrecision
                   ),
-                  releaseDatePrecision: data.releaseDatePrecision,
+                  releaseDatePrecision,
                 }
               : {}),
-            ...(data.genreNames && data.genreNames.length > 0
+            ...(genres.length > 0
               ? {
                   genres: {
                     create: genres.map((genre) => ({
@@ -353,80 +367,7 @@ router.post(
               : {}),
           },
         });
-
-        // TODO: Return `track` directly, rather than in a container object.
-        const response = {
-          track,
-        };
-
-        console.log("Track created successfully:", track.id);
-
-        // Now POST to the media service to process the track
-        const mediaServiceUrl = config.services.mediaServiceUrl;
-        if (mediaServiceUrl) {
-          let response: Response;
-
-          if (isAudioFormat(originalFormat)) {
-            response = await fetch(
-              mediaServiceUrl + "/api/media/process-audio",
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  trackId: track.id,
-                  stemFiles: stemFiles.map((stem, index) => ({
-                    url: stem.url,
-                    size: stem.size,
-                    originalName: stem.originalName,
-                    metadata: data.stemMetadata?.[index] || {
-                      name: stem.originalName,
-                      type: "audio",
-                    },
-                  })),
-                }),
-              }
-            );
-          } else {
-            response = await fetch(
-              mediaServiceUrl + "/api/media/convert-module",
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify({
-                  trackId: track.id,
-                }),
-              }
-            );
-          }
-
-          const responseData = await response.json();
-          console.log("Media service response:", responseData);
-        } else {
-          console.warn("Media service URL not set");
-        }
-
-        res.status(201).json(response);
       } catch (dbError) {
-        console.error("Database error during track creation:", dbError);
-
-        // Clean up uploaded files if database operation fails
-        console.log("Cleaning up uploaded files...");
-        try {
-          const filesToCleanup = [
-            deleteLocalFile(originalFileUrl),
-            ...(coverArtUrl ? [deleteLocalFile(coverArtUrl)] : []),
-            ...stemFiles.map((stem) => deleteLocalFile(stem.url)),
-          ];
-          await Promise.all(filesToCleanup);
-          console.log("Cleanup completed");
-        } catch (cleanupError) {
-          console.error("Error during cleanup:", cleanupError);
-        }
-
         // Check for disk space error
         if (
           typeof dbError === "object" &&
@@ -441,8 +382,68 @@ router.post(
         }
         throw dbError;
       }
+
+      console.log("Track created successfully:", track.id);
+
+      // Now POST to the media service to process the track
+      const endpoint = isAudioFormat(originalFormat)
+        ? "/api/media/process-audio"
+        : "/api/media/convert-module";
+      const body = isAudioFormat(originalFormat)
+        ? {
+            trackId: track.id,
+            stemFiles: stemFiles.map((stem, index) => ({
+              url: stem.url,
+              size: stem.size,
+              originalName: stem.originalName,
+              metadata: data.stemMetadata?.[index] || {
+                name: stem.originalName,
+                type: "audio",
+              },
+            })),
+          }
+        : { trackId: track.id };
+
+      let queued = false;
+      try {
+        const response = await fetch(mediaServiceUrl + endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+        queued = response.ok;
+        if (!response.ok) {
+          console.error(
+            "Media service rejected track processing:",
+            response.status,
+            await response.text().catch(() => "")
+          );
+        }
+      } catch (error) {
+        console.error("Error calling media service:", error);
+      }
+
+      if (!queued) {
+        // The track row references the uploaded files, which are about to be
+        // removed, so mark it as deleted rather than leaving an active track
+        // pointing at missing files. (There is no separate "failed" status.)
+        await prisma.track.update({
+          where: { id: track.id },
+          data: { status: TrackStatus.DELETED },
+        });
+        throw new AppError(502, "Failed to start processing the track");
+      }
+
+      filesHandedOver = true;
+
+      // TODO: Return `track` directly, rather than in a container object.
+      res.status(201).json({ track });
     } catch (error) {
-      console.error("Error in track creation:", error);
+      if (!filesHandedOver) {
+        await cleanupUploadedFiles(req);
+      }
       next(error);
     }
   }
@@ -465,27 +466,43 @@ router.patch("/:id", authenticate, uploadTrackFiles, async (req, res, next) => {
       throw new AppError(404, "Track not found");
     }
 
-    const data = trackSchema.partial().parse(req.body);
+    // Accept either a JSON body, or a multipart body (when uploading cover
+    // art) with the JSON-encoded fields in `data`.
+    const body = req.is("multipart/form-data")
+      ? req.body.data !== undefined
+        ? parseMultipartData(req.body.data)
+        : {}
+      : req.body;
+    const data = trackSchema.partial().parse(body);
     const files = req.files as
       | { [fieldname: string]: Express.Multer.File[] }
       | undefined;
 
-    // Handle file updates if provided
-    let coverArtUrl: string | undefined;
-    if (files?.coverArt?.[0]) {
-      coverArtUrl = await uploadFile(files.coverArt[0], "covers/");
+    if (files?.original?.length || files?.stems?.length) {
+      throw new AppError(
+        400,
+        "Track audio and stems can't be replaced when updating track details"
+      );
     }
 
-    const originalFormat = data.originalFormat
-      ? {
-          xm: SourceFormat.XM,
-          it: SourceFormat.IT,
-          s3m: SourceFormat.S3M,
-          mod: SourceFormat.MOD,
-          wav: SourceFormat.WAV,
-          flac: SourceFormat.FLAC,
-        }[data.originalFormat]
-      : undefined;
+    // Handle file updates if provided
+    let coverArtUrl: string | undefined;
+    let coverArtSizeBytes: number | undefined;
+    const coverArtFile = files?.coverArt?.[0];
+    if (coverArtFile) {
+      coverArtUrl = await uploadFile(coverArtFile, "covers/");
+      coverArtSizeBytes = coverArtFile.size;
+      await cleanupUploadedFiles(req);
+    }
+
+    const originalFormat = data.originalFormat;
+
+    // Keep the existing precision if only the date is changed
+    const releaseDatePrecision = data.releaseDate
+      ? data.releaseDatePrecision ??
+        existingTrack.releaseDatePrecision ??
+        DatePrecision.DAY
+      : data.releaseDatePrecision;
 
     const primaryArtist = data.primaryArtistName
       ? await findOrCreateByName("artist", data.primaryArtistName)
@@ -516,6 +533,7 @@ router.patch("/:id", authenticate, uploadTrackFiles, async (req, res, next) => {
           primaryArtistId: primaryArtist?.id,
           originalFormat,
           coverArt: coverArtUrl,
+          coverArtSizeBytes,
           metadata: data.metadata as Prisma.InputJsonValue,
           // Musical Information
           bpm: data.bpm,
@@ -525,10 +543,10 @@ router.patch("/:id", authenticate, uploadTrackFiles, async (req, res, next) => {
           releaseDate: data.releaseDate
             ? roundDateByPrecision(
                 new Date(data.releaseDate),
-                data.releaseDatePrecision
+                releaseDatePrecision
               )
             : undefined,
-          releaseDatePrecision: data.releaseDatePrecision,
+          releaseDatePrecision,
           // Metadata
           description: data.description,
           // License
@@ -568,11 +586,8 @@ router.patch("/:id", authenticate, uploadTrackFiles, async (req, res, next) => {
 
     res.json(track);
   } catch (error) {
-    if (error instanceof z.ZodError) {
-      next(new AppError(400, "Invalid request data"));
-    } else {
-      next(error);
-    }
+    await cleanupUploadedFiles(req);
+    next(error);
   }
 });
 

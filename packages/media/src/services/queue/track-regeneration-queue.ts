@@ -3,20 +3,24 @@ import { convertWAVToMP3 } from "../mp3-converter";
 import { generateWaveformData } from "../waveform";
 import { convertAudioToFormat } from "../audio-file-converter";
 import { uploadFile, getObject, deleteFile } from "../storage";
-import { AudioFileConversionStatus, config } from "@wavtopia/core-storage";
+import {
+  AudioFileConversionStatus,
+  config,
+  normalizeFilePath,
+  updateUserStorage,
+} from "@wavtopia/core-storage";
 import {
   createQueue,
   prisma,
   setupQueueMonitoring,
   standardJobOptions,
+  incrementTrackQuotaSeconds,
 } from "./common";
-import { promisify } from "util";
-import { exec } from "child_process";
-import { writeFile, mkdtemp, rm, readFile } from "fs/promises";
-import { join } from "path";
-import { tmpdir } from "os";
+import { readFile } from "fs/promises";
+import { convertMp3ToWav, mixStemsToFullTrack } from "../audio-mixer";
 
-const execAsync = promisify(exec);
+// Re-exported for existing importers
+export { buildMixCommand, mixStemsToFullTrack } from "../audio-mixer";
 
 interface TrackRegenerationJob {
   trackId: string;
@@ -51,12 +55,22 @@ async function uploadAudioFile(
   );
 }
 
+/**
+ * Returns the lower case file extension of a storage key, path or URL
+ * (ignoring any query string), e.g. "tracks/123-my.wav_mix.flac" -> "flac".
+ */
+export function getAudioExtension(urlOrKey: string): string | undefined {
+  const path = urlOrKey.split(/[?#]/)[0];
+  const fileName = path.slice(path.lastIndexOf("/") + 1);
+  const dot = fileName.lastIndexOf(".");
+  return dot === -1 ? undefined : fileName.slice(dot + 1).toLowerCase();
+}
+
 // Utility function to download and get audio buffer from a URL or storage key
 async function downloadAudioFile(urlOrKey: string): Promise<Buffer> {
   if (urlOrKey.startsWith("file://")) {
     // Local file
-    const filePath = urlOrKey.replace("file://", "");
-    return await readFile(filePath);
+    return await readFile(normalizeFilePath(urlOrKey));
   } else if (
     urlOrKey.startsWith("http://") ||
     urlOrKey.startsWith("https://")
@@ -78,62 +92,7 @@ async function downloadAudioFile(urlOrKey: string): Promise<Buffer> {
   }
 }
 
-// Audio mixing service to combine stems into a full track
-export async function mixStemsToFullTrack(
-  stems: Array<{
-    buffer: Buffer;
-    name: string;
-  }>
-): Promise<Buffer> {
-  try {
-    // Create temporary directory
-    const tempDir = await mkdtemp(join(tmpdir(), "wavtopia-mix-"));
-
-    try {
-      // Write all stem files to temp directory
-      const stemPaths: string[] = [];
-      for (let i = 0; i < stems.length; i++) {
-        const stemPath = join(tempDir, `stem_${i}.wav`);
-        await writeFile(stemPath, stems[i].buffer);
-        stemPaths.push(stemPath);
-      }
-
-      // Use FFmpeg to mix all stems together
-      const outputPath = join(tempDir, "mixed_output.wav");
-
-      // Build FFmpeg command to mix all stems
-      // For each stem input: -i stem_file.wav
-      // Then use amix filter to combine them: -filter_complex "amix=inputs=N:duration=longest"
-      const inputArgs = stemPaths.map((path) => `-i "${path}"`).join(" ");
-      const mixFilter = `amix=inputs=${
-        stemPaths.length
-      }:duration=longest:weights=${stemPaths.map(() => "1").join(" ")}`;
-
-      const command = `ffmpeg -loglevel error ${inputArgs} -filter_complex "${mixFilter}" -c:a pcm_s16le "${outputPath}"`;
-
-      console.log(`Mixing ${stems.length} stems with FFmpeg...`);
-      const { stderr } = await execAsync(command);
-
-      if (stderr) {
-        console.error("FFmpeg mixing stderr:", stderr);
-      }
-
-      // Read the mixed output
-      const mixedBuffer = await readFile(outputPath);
-      console.log(`Successfully mixed ${stems.length} stems into full track`);
-
-      return mixedBuffer;
-    } finally {
-      // Clean up temporary directory
-      await rm(tempDir, { recursive: true, force: true });
-    }
-  } catch (error) {
-    console.error("Error mixing stems:", error);
-    throw new Error(`Failed to mix stems: ${error}`);
-  }
-}
-
-async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>) {
+export async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>) {
   const { trackId, reason } = job.data;
 
   console.log(
@@ -197,30 +156,13 @@ async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>) {
       audioBuffer = await downloadAudioFile(audioUrl);
 
       // If it's not WAV, convert it to WAV for mixing
-      if (!audioUrl.includes(".wav")) {
-        if (audioUrl.includes(".flac")) {
+      const extension = getAudioExtension(audioUrl);
+      if (extension !== "wav") {
+        if (extension === "flac") {
           audioBuffer = await convertAudioToFormat(audioBuffer, "wav");
-        } else if (audioUrl.includes(".mp3")) {
+        } else if (extension === "mp3") {
           // For MP3, we need to use FFmpeg to convert to WAV
-          const tempDir = await mkdtemp(join(tmpdir(), "wavtopia-convert-"));
-          try {
-            const inputPath = join(tempDir, "input.mp3");
-            const outputPath = join(tempDir, "output.wav");
-
-            await writeFile(inputPath, audioBuffer);
-
-            const { stderr } = await execAsync(
-              `ffmpeg -loglevel error -i "${inputPath}" -c:a pcm_s16le "${outputPath}"`
-            );
-
-            if (stderr) {
-              console.error("MP3 to WAV conversion stderr:", stderr);
-            }
-
-            audioBuffer = await readFile(outputPath);
-          } finally {
-            await rm(tempDir, { recursive: true, force: true });
-          }
+          audioBuffer = await convertMp3ToWav(audioBuffer);
         }
       }
 
@@ -253,7 +195,7 @@ async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>) {
     const flacBuffer = await convertAudioToFormat(fullTrackWavBuffer, "flac");
     console.log("Full track FLAC conversion complete");
 
-    // Upload all three formats
+    // Upload the new formats
     const trackName = track.title.replace(/[^a-zA-Z0-9._-]/g, "_");
 
     const [mp3Url, flacUrl] = await Promise.all([
@@ -263,46 +205,69 @@ async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>) {
 
     console.log("All full track formats uploaded successfully");
 
+    // Forks share their files with the upstream track until they're replaced,
+    // so the upstream track's files must never be deleted
+    const upstreamTrack = track.forkedFromId
+      ? await prisma.track.findUnique({ where: { id: track.forkedFromId } })
+      : null;
+    const prevOwnedFiles = (
+      [
+        [track.fullTrackWavUrl, upstreamTrack?.fullTrackWavUrl],
+        [track.fullTrackMp3Url, upstreamTrack?.fullTrackMp3Url],
+        [track.fullTrackFlacUrl, upstreamTrack?.fullTrackFlacUrl],
+      ] as const
+    )
+      .filter(([url, upstreamUrl]) => url && url !== upstreamUrl)
+      .map(([url]) => url as string);
+
+    // The regenerated full track belongs to this track's owner, who is
+    // refunded for the previous full track only if it was theirs
+    const newSeconds = Math.ceil(waveformResult.duration);
+    const prevSeconds =
+      prevOwnedFiles.length > 0 ? Math.ceil(track.duration ?? 0) : 0;
+    const secondsChange = newSeconds - prevSeconds;
+
     // Update the track in the database with new files
-    await prisma.track.update({
-      where: { id: trackId },
-      data: {
-        fullTrackMp3Url: mp3Url,
-        fullTrackWavUrl: null,
-        fullTrackFlacUrl: flacUrl,
-        isFlacSource: true,
-        waveformData: waveformResult.peaks,
-        duration: waveformResult.duration,
-        mp3SizeBytes: mp3Buffer.length,
-        wavSizeBytes: null,
-        flacSizeBytes: flacBuffer.length,
-        // Reset conversion status since we have new files
-        wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-        flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
-        wavCreatedAt: null,
-        flacCreatedAt: new Date(),
-        wavLastRequestedAt: null,
-        flacLastRequestedAt: null,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.track.update({
+        where: { id: trackId },
+        data: {
+          fullTrackMp3Url: mp3Url,
+          fullTrackWavUrl: null,
+          fullTrackFlacUrl: flacUrl,
+          isFlacSource: true,
+          waveformData: waveformResult.peaks,
+          duration: waveformResult.duration,
+          mp3SizeBytes: mp3Buffer.length,
+          wavSizeBytes: null,
+          flacSizeBytes: flacBuffer.length,
+          // Reset conversion status since we have new files
+          wavConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+          flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+          wavCreatedAt: null,
+          flacCreatedAt: new Date(),
+          wavLastRequestedAt: null,
+          flacLastRequestedAt: null,
+        },
+      });
+
+      if (secondsChange !== 0) {
+        await incrementTrackQuotaSeconds(tx, trackId, secondsChange);
+        await updateUserStorage({ userId: track.userId, secondsChange }, tx);
+      }
     });
 
     // Delete the previous full track audio files
-    [
-      track.fullTrackWavUrl,
-      track.fullTrackMp3Url,
-      track.fullTrackFlacUrl,
-    ].forEach(async (url) => {
-      if (url) {
-        try {
-          await deleteFile(url);
-        } catch (error) {
-          console.error(
-            `Error deleting previous full track audio file ${url}:`,
-            error
-          );
-        }
+    for (const url of prevOwnedFiles) {
+      try {
+        await deleteFile(url);
+      } catch (error) {
+        console.error(
+          `Error deleting previous full track audio file ${url}:`,
+          error
+        );
       }
-    });
+    }
 
     console.log(`Track regeneration completed for: ${trackId}`);
 
@@ -312,7 +277,6 @@ async function trackRegenerationProcessor(job: Job<TrackRegenerationJob>) {
       flacUrl,
       mp3SizeBytes: mp3Buffer.length,
       flacSizeBytes: flacBuffer.length,
-      waveformData: waveformResult.peaks,
       duration: waveformResult.duration,
     };
   } catch (error) {
