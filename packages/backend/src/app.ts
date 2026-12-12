@@ -8,13 +8,25 @@ import adminRoutes from "./routes/admin";
 import { notificationRoutes } from "./routes/notifications";
 import licenseRoutes from "./routes/licenses";
 import storageRoutes from "./routes/storage";
+import { config } from "./config";
+
+export interface AppOptions {
+  // Express "trust proxy" setting, see ServerConfigSchema.trustProxy
+  trustProxy?: boolean | number | string;
+}
 
 /**
  * Creates the Express application without starting a server or connecting to
  * external services, so it can be used directly in tests.
  */
-export function createApp() {
+export function createApp({
+  trustProxy = config.server.trustProxy,
+}: AppOptions = {}) {
   const app = express();
+
+  // Use the client's IP from X-Forwarded-For when the request comes through a
+  // trusted proxy. Anonymous play rate limits are per IP.
+  app.set("trust proxy", trustProxy);
 
   // Middleware
   app.use(express.json({ limit: "1mb" })); // Default limit is sufficient for track metadata

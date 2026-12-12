@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { encodeCursor, TrackStatus } from "@wavtopia/core-storage";
 import { createApp } from "../../src/app";
 import { prisma } from "../../src/lib/prisma";
+import { config } from "../../src/config";
 import {
   authHeader,
   createAdmin,
@@ -267,6 +268,28 @@ describe("admin deleted track listings", () => {
 });
 
 describe("DELETE /api/tracks", () => {
+  it("authenticates to the media service with the service token", async () => {
+    const previous = config.services.mediaServiceToken;
+    config.services.mediaServiceToken = "media-service-secret";
+    try {
+      const user = await createUser();
+      const track = await createTrack(user);
+      const fetchMock = mockMediaService();
+
+      const res = await request(app)
+        .delete("/api/tracks")
+        .set(authHeader(user))
+        .send({ trackIds: [track.id] });
+
+      expect(res.status).toBe(202);
+      const headers = new Headers(fetchMock.mock.calls[0][1]!.headers);
+      expect(headers.get("Authorization")).toBe("Bearer media-service-secret");
+      expect(headers.get("Content-Type")).toBe("application/json");
+    } finally {
+      config.services.mediaServiceToken = previous;
+    }
+  });
+
   it("marks tracks for deletion and queues them, leaving the refund to the deletion job", async () => {
     const user = await createUser({ currentUsedQuotaSeconds: 500 });
     const a = await createTrack(user, { totalQuotaSeconds: 100 });

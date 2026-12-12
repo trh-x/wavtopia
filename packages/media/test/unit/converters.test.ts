@@ -51,10 +51,10 @@ describe("orderStemFiles", () => {
 });
 
 describe("buildMixCommand", () => {
-  it("mixes every stem with equal weights", () => {
+  it("sums every stem at full volume, then limits peaks so the mix can't clip", () => {
     const command = buildMixCommand(["/t/a.wav", "/t/b.wav", "/t/c.wav"], "/t/out.wav");
     expect(command).toBe(
-      'ffmpeg -loglevel error -i "/t/a.wav" -i "/t/b.wav" -i "/t/c.wav" -filter_complex "amix=inputs=3:duration=longest:weights=1 1 1" -c:a pcm_s16le "/t/out.wav"'
+      'ffmpeg -loglevel error -i "/t/a.wav" -i "/t/b.wav" -i "/t/c.wav" -filter_complex "amix=inputs=3:duration=longest:weights=1 1 1:normalize=0,alimiter=limit=0.97:level=0:latency=1" -c:a pcm_s16le "/t/out.wav"'
     );
   });
 

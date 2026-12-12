@@ -247,3 +247,41 @@ describe("error handling", () => {
     expect(res.status).toBe(400);
   });
 });
+
+describe("service token", () => {
+  const securedApp = createApp({ serviceToken: "media-service-secret" });
+
+  it("refuses requests without the right token, before doing anything", async () => {
+    const user = await createUser();
+    const track = await createTrack(user);
+
+    for (const authorization of [
+      undefined,
+      "Bearer wrong",
+      "Bearer media-service-secret-but-longer",
+      "media-service-secret",
+    ]) {
+      const req = request(securedApp).post("/api/media/tracks/delete");
+      if (authorization) req.set("Authorization", authorization);
+      const res = await req.send({ trackIds: [track.id] });
+      expect(res.status).toBe(401);
+    }
+    expect(jobsOf(trackDeletionQueue)).toHaveLength(0);
+  });
+
+  it("accepts requests with the token", async () => {
+    const user = await createUser();
+    const track = await createTrack(user);
+    const res = await request(securedApp)
+      .post("/api/media/tracks/delete")
+      .set("Authorization", "Bearer media-service-secret")
+      .send({ trackIds: [track.id] });
+    expect(res.status).toBeLessThan(300);
+    expect(jobsOf(trackDeletionQueue)).toHaveLength(1);
+  });
+
+  it("leaves the health check open", async () => {
+    const res = await request(securedApp).get("/health");
+    expect(res.status).toBe(200);
+  });
+});

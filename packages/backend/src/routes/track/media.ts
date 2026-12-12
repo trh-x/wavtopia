@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import { AppError } from "../../middleware/errorHandler";
 import { getObject, getFileUrl } from "../../services/storage";
 import { prisma } from "../../lib/prisma";
-import { config } from "../../config";
+import { mediaServiceFetch } from "../../lib/mediaService";
 import { authenticateTrackAccess } from "./middleware";
 import {
   AudioFormat,
@@ -37,12 +37,12 @@ function pipeToResponse(
  */
 async function relayMediaServiceResponse(
   res: Response,
-  url: string,
+  path: string,
   init?: RequestInit
 ) {
   let response: globalThis.Response;
   try {
-    response = await fetch(url, init);
+    response = await mediaServiceFetch(path, init);
   } catch (error) {
     console.error("Error calling media service:", error);
     throw new AppError(502, "Media service unavailable");
@@ -70,6 +70,9 @@ const convertAudioSchema = z.discriminatedUnion("type", [
 
 const router = Router();
 
+export const COVER_ART_CSP =
+  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+
 // Get cover art file (before auth middleware)
 router.get(
   "/:id/cover",
@@ -96,6 +99,11 @@ router.get(
       // Stream the file directly from MinIO
       const fileStream = await getObject(track.coverArt);
       res.setHeader("Content-Type", contentType);
+      // Cover art is served from the app's origin. If an image (in particular
+      // an SVG uploaded before SVGs were refused) is opened directly, the
+      // sandbox stops any script in it from running with the app's origin.
+      res.setHeader("Content-Security-Policy", COVER_ART_CSP);
+      res.setHeader("X-Content-Type-Options", "nosniff");
       // Set cache control headers
       // Cache expiry set to 2 minutes, for testing. TODO: Increase expiry time
       res.setHeader("Cache-Control", "public, max-age=120");
@@ -341,12 +349,6 @@ router.post(
   async (req: Request, res: Response, next) => {
     try {
       const body = convertAudioSchema.parse(req.body);
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
-      }
-
       // A stem conversion may only be requested for a stem of this track
       if (body.type === "stem") {
         const stem = await prisma.stem.findUnique({
@@ -360,7 +362,7 @@ router.post(
 
       await relayMediaServiceResponse(
         res,
-        mediaServiceUrl + "/api/media/convert-audio",
+        "/api/media/convert-audio",
         {
           method: "POST",
           headers: {
@@ -385,16 +387,10 @@ router.get(
   async (req, res, next) => {
     try {
       const format = conversionFormatSchema.parse(req.query.format);
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
-      }
-
       const params = new URLSearchParams({ format });
       await relayMediaServiceResponse(
         res,
-        `${mediaServiceUrl}/api/media/audio-conversion-status/${encodeURIComponent(
+        `/api/media/audio-conversion-status/${encodeURIComponent(
           req.params.id
         )}?${params}`
       );
@@ -410,12 +406,6 @@ router.get(
   authenticateTrackAccess,
   async (req: Request, res: Response, next) => {
     try {
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
-      }
-
       // Only allow status requests for stems of this track
       const stem = await prisma.stem.findUnique({
         where: { id: req.params.stemId, trackId: req.params.id },
@@ -431,7 +421,7 @@ router.get(
       const params = new URLSearchParams({ format });
       await relayMediaServiceResponse(
         res,
-        `${mediaServiceUrl}/api/media/stem/${encodeURIComponent(
+        `/api/media/stem/${encodeURIComponent(
           stem.id
         )}/audio-conversion-status?${params}`
       );

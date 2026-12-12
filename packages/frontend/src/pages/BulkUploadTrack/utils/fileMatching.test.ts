@@ -61,6 +61,20 @@ describe("processFiles", () => {
     expect(unmatchedArt.map((f) => f.name)).toEqual(["other.jpg"]);
   });
 
+  it("doesn't use SVG or other unsupported images as cover art", () => {
+    const { newMatches, unmatchedArt } = processFiles(
+      [
+        file("Space Theme.xm"),
+        file("space theme.svg", "image/svg+xml"),
+        file("other.bmp", "image/bmp"),
+      ],
+      [],
+      new Set()
+    );
+    expect(newMatches[0].coverArt).toBeUndefined();
+    expect(unmatchedArt).toEqual([]);
+  });
+
   it("keeps tracks that share a base name", () => {
     const { newMatches } = processFiles(
       [file("song.xm"), file("song.wav")],

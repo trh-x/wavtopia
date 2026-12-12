@@ -11,7 +11,7 @@ import {
 } from "@wavtopia/core-storage";
 import { AppError, asyncHandler } from "../middleware/errorHandler";
 import { z } from "zod";
-import { config } from "../config";
+import { mediaServiceFetch } from "../lib/mediaService";
 import { Role } from "@wavtopia/core-storage";
 
 const router = Router();
@@ -375,11 +375,6 @@ router.delete("/", async (req, res, next) => {
       );
     }
 
-    const mediaServiceUrl = config.services.mediaServiceUrl;
-    if (!mediaServiceUrl) {
-      throw new AppError(500, "Media service URL not configured");
-    }
-
     // Update tracks status to PENDING_DELETION. Only ACTIVE tracks are updated,
     // so that a concurrent delete can't queue (and refund) the same track twice.
     // If any track isn't ACTIVE, another request got there first: throwing
@@ -402,7 +397,7 @@ router.delete("/", async (req, res, next) => {
     // Queue tracks for deletion via media service
     let response: globalThis.Response | undefined;
     try {
-      response = await fetch(`${mediaServiceUrl}/api/media/tracks/delete`, {
+      response = await mediaServiceFetch("/api/media/tracks/delete", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

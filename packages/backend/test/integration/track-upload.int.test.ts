@@ -194,6 +194,19 @@ describe("POST /api/track", () => {
     expect(res.status).toBe(400);
   });
 
+  it("refuses an image as the track's audio", async () => {
+    const user = await createUser();
+    const res = await request(app)
+      .post("/api/track")
+      .set(authHeader(user))
+      .field("data", JSON.stringify(await trackData()))
+      .attach("original", Buffer.from("png"), {
+        filename: "song.png",
+        contentType: "image/png",
+      });
+    expect(res.status).toBe(400);
+  });
+
   it("returns 400 (not 500) for too many stem files", async () => {
     const user = await createUser();
     let req = request(app)
@@ -280,6 +293,24 @@ describe("PATCH /api/track/:id", () => {
     expect(res.body.coverArt).toMatch(/^covers\//);
     expect(fakeStorage.objects.has(res.body.coverArt)).toBe(true);
     expect(uploadsOnDisk()).toEqual(before);
+  });
+
+  it("refuses SVG cover art, which could contain scripts, and removes the upload", async () => {
+    const user = await createUser();
+    const track = await createTrack(user);
+    const before = uploadsOnDisk();
+    const res = await request(app)
+      .patch(`/api/track/${track.id}`)
+      .set(authHeader(user))
+      .attach("coverArt", Buffer.from("<svg/>"), {
+        filename: "cover.svg",
+        contentType: "image/svg+xml",
+      });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/PNG, JPEG, GIF or WebP/);
+    expect(uploadsOnDisk()).toEqual(before);
+    const unchanged = await prisma.track.findUniqueOrThrow({ where: { id: track.id } });
+    expect(unchanged.coverArt).toBe(track.coverArt);
   });
 
   it("rejects audio files in an update", async () => {

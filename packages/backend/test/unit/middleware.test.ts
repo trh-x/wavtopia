@@ -1,7 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { Role } from "@wavtopia/core-storage";
 import { requireRole, toRequestUser } from "../../src/middleware/auth";
-import { checkStorageQuota, getUploadedFiles } from "../../src/middleware/upload";
+import {
+  checkStorageQuota,
+  getUploadFileError,
+  getUploadedFiles,
+} from "../../src/middleware/upload";
+import { mediaServiceFetch } from "../../src/lib/mediaService";
 import { AppError } from "../../src/middleware/errorHandler";
 
 function run(middleware: any, req: any) {
@@ -59,5 +64,64 @@ describe("getUploadedFiles", () => {
       getUploadedFiles({ files: { original: [a], stems: [b, c] } } as any)
     ).toEqual([a, b, c]);
     expect(getUploadedFiles({} as any)).toEqual([]);
+  });
+});
+
+describe("getUploadFileError", () => {
+  it("accepts raster cover art in any case", () => {
+    for (const name of ["a.png", "a.JPG", "a.jpeg", "a.gif", "a.WebP", ".png"]) {
+      expect(getUploadFileError("coverArt", name)).toBeUndefined();
+    }
+  });
+
+  it("refuses SVG and other non-raster cover art", () => {
+    for (const name of ["a.svg", "a.SVG", "a.html", "cover", "a.wav"]) {
+      expect(getUploadFileError("coverArt", name)).toMatch(/PNG, JPEG, GIF or WebP/);
+    }
+  });
+
+  it("accepts only audio in the other fields", () => {
+    for (const field of ["original", "stems", "audioFile"]) {
+      expect(getUploadFileError(field, "song.XM")).toBeUndefined();
+      expect(getUploadFileError(field, "stem.flac")).toBeUndefined();
+      expect(getUploadFileError(field, "cover.png")).toBeDefined();
+      expect(getUploadFileError(field, "song.mp3")).toBeDefined();
+    }
+  });
+});
+
+describe("mediaServiceFetch", () => {
+  const ok = () => new Response("{}", { status: 200 });
+
+  it("sends the service token, keeping the request's own headers", async () => {
+    const fetchMock = vi.fn(async () => ok());
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await mediaServiceFetch(
+        "/api/media/x",
+        { method: "POST", headers: { "Content-Type": "application/json" } },
+        { mediaServiceUrl: "http://media", mediaServiceToken: "tok" }
+      );
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toBe("http://media/api/media/x");
+      expect(init.method).toBe("POST");
+      const headers = new Headers(init.headers);
+      expect(headers.get("Authorization")).toBe("Bearer tok");
+      expect(headers.get("Content-Type")).toBe("application/json");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("sends no Authorization header without a token", async () => {
+    const fetchMock = vi.fn(async () => ok());
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await mediaServiceFetch("/api/media/x", {}, { mediaServiceUrl: "http://media" });
+      const init = (fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1];
+      expect(new Headers(init.headers).has("Authorization")).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

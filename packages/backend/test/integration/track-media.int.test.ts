@@ -127,6 +127,26 @@ describe("GET /api/track/:id/cover", () => {
     expect(res.headers["content-type"]).toBe("image/png");
   });
 
+  it("serves cover art (including old SVG uploads) sandboxed, so scripts in it can't run", async () => {
+    const user = await createUser();
+    const track = await createTrack(user, {
+      isPublic: true,
+      coverArt: "covers/cover.svg",
+    });
+    fakeStorage.put(
+      "covers/cover.svg",
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    );
+    const res = await request(app).get(`/api/track/${track.id}/cover`);
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("image/svg+xml");
+    const csp = res.headers["content-security-policy"];
+    expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("sandbox");
+    expect(csp).not.toMatch(/script-src/);
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+  });
+
   it("returns 404 without cover art", async () => {
     const user = await createUser();
     const track = await createTrack(user, { isPublic: true, coverArt: null });
@@ -313,5 +333,38 @@ describe("usage tracking", () => {
       .send({ eventType: "PLAY" });
     expect(missing.status).toBe(404);
     expect(real.status).toBe(201);
+  });
+});
+
+describe("anonymous play rate limiting behind a proxy", () => {
+  async function anonymousPlay(
+    testApp: ReturnType<typeof createApp>,
+    trackId: string,
+    clientIp: string
+  ) {
+    return request(testApp)
+      .post(`/api/track/${trackId}/usage`)
+      .set("X-Forwarded-For", clientIp)
+      .send({ eventType: "PLAY", playbackSource: "STREAM", duration: 5 });
+  }
+
+  it("rate limits each client IP forwarded by a local proxy separately", async () => {
+    const user = await createUser();
+    const track = await createTrack(user, { isPublic: true });
+
+    expect((await anonymousPlay(app, track.id, "203.0.113.1")).status).toBe(201);
+    expect((await anonymousPlay(app, track.id, "203.0.113.2")).status).toBe(201);
+    expect((await anonymousPlay(app, track.id, "203.0.113.1")).status).toBe(429);
+    expect(await prisma.trackEvent.count({ where: { trackId: track.id } })).toBe(2);
+  });
+
+  it("ignores X-Forwarded-For when no proxy is trusted", async () => {
+    const untrustingApp = createApp({ trustProxy: false });
+    const user = await createUser();
+    const track = await createTrack(user, { isPublic: true });
+
+    expect((await anonymousPlay(untrustingApp, track.id, "203.0.113.1")).status).toBe(201);
+    // A client can't dodge the limit by sending a different header
+    expect((await anonymousPlay(untrustingApp, track.id, "203.0.113.2")).status).toBe(429);
   });
 });

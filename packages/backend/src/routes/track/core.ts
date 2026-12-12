@@ -17,7 +17,7 @@ import {
   updateUserStorage,
 } from "@wavtopia/core-storage";
 import { prisma } from "../../lib/prisma";
-import { config } from "../../config";
+import { mediaServiceFetch } from "../../lib/mediaService";
 import { findOrCreateByName } from "../../utils/entityManagement";
 import { authenticateTrackAccess, canManageTrack } from "./middleware";
 import { DatePrecision } from "@wavtopia/core-storage";
@@ -308,11 +308,6 @@ router.post(
         }
       }
 
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
-      }
-
       const primaryArtist = await findOrCreateByName(
         "artist",
         data.primaryArtistName
@@ -406,7 +401,7 @@ router.post(
 
       let queued = false;
       try {
-        const response = await fetch(mediaServiceUrl + endpoint, {
+        const response = await mediaServiceFetch(endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

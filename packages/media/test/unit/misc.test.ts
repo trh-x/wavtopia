@@ -183,4 +183,17 @@ describe("loadConfig", () => {
   it("rejects an invalid port", () => {
     expect(() => loadConfig({ MEDIA_SERVICE_PORT: "abc" })).toThrow();
   });
+
+  it("reads the service token, and requires one in production", () => {
+    expect(loadConfig({}).server.serviceToken).toBeUndefined();
+    expect(
+      loadConfig({ MEDIA_SERVICE_TOKEN: "tok" }).server.serviceToken
+    ).toBe("tok");
+    expect(() => loadConfig({ NODE_ENV: "production" })).toThrow(
+      /MEDIA_SERVICE_TOKEN/
+    );
+    expect(() =>
+      loadConfig({ NODE_ENV: "production", MEDIA_SERVICE_TOKEN: "tok" })
+    ).not.toThrow();
+  });
 });

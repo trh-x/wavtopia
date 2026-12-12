@@ -1,87 +1,73 @@
 # Known Issues
 
-These issues came up while the test suite was being added. They were left
-unfixed because each one needs a product or infrastructure decision first. None
-of them has a test yet. When you fix one, add a test that describes the
-intended behaviour, then remove it from this list.
+Issues found while the test suite was being added, but not fixed at the time,
+are listed here. When you fix one, add a test that describes the intended
+behaviour, then move it to the resolved list.
 
-## Security
+There are no open issues.
 
-### SVG cover art can carry scripts
+## Resolved
 
-`GET /api/track/:id/cover` (`packages/backend/src/routes/track/media.ts`)
-serves `.svg` cover art as `image/svg+xml` from the API origin. A user can
-upload an SVG that contains `<script>`. It runs if someone opens the cover URL
-directly, though not when the SVG is shown through `<img>`.
+### SVG cover art could carry scripts
 
-Options:
+Cover art is served from the app's origin (`GET /api/track/:id/cover`). Before
+this fix, an uploaded SVG containing `<script>` would run if someone opened the
+cover URL directly.
 
-- Reject SVG uploads.
-- Sanitise SVGs on upload.
-- Serve them with `Content-Security-Policy: sandbox` and
-  `Content-Disposition: attachment`, or from a separate origin.
+- Cover art must now be a PNG, JPEG, GIF or WebP file. SVG is refused, on the
+  backend and in the upload forms.
+- Every cover is served with a sandboxing `Content-Security-Policy` and
+  `X-Content-Type-Options: nosniff`, so SVGs uploaded before the fix can't run
+  scripts either.
+- The other upload fields now only accept audio files. Previously any field
+  accepted any image.
 
-### The media service has no authentication
+### The media service had no authentication
 
-The media service (`packages/media`, port 3001) accepts any request. It can
-queue conversions, deletions and file cleanups. `docker-compose.yml` binds it
-to `127.0.0.1` and file URLs are restricted to the upload directory, but
-anything that can reach the port can still drive it.
+The media service now requires `Authorization: Bearer <MEDIA_SERVICE_TOKEN>`
+on every `/api/media` request. The backend sends it, and both services refuse
+to start in production without the token. `/health` stays open. See
+[DEPLOYING.md](DEPLOYING.md).
 
-Options:
+### Client IPs were wrong behind a proxy
 
-- A shared secret header between the backend and the media service.
-- Network isolation, so only the backend can reach it.
+The backend now sets Express's `trust proxy` from `TRUST_PROXY`, which defaults
+to `loopback, linklocal, uniquelocal`. Requests arriving through nginx on the
+same host, or through Docker's bridge network, therefore use the client IP from
+`X-Forwarded-For`, and each anonymous listener has their own play rate limit.
+Before, all of them could share the proxy's IP and therefore one limit.
 
-## Rate limiting
+### Some upload routes skipped the quota check
 
-### Client IPs are wrong behind a proxy
+Users over quota are now refused (413) when:
 
-Play events from anonymous users are rate limited per `req.ip`
-(`packages/backend/src/routes/track/usage.ts`). The backend doesn't set
-Express's `trust proxy`. Behind a reverse proxy or load balancer, every
-anonymous user therefore shares the proxy's IP and one rate limit.
+- adding a stem to a fork (`POST /api/track/:id/stem`),
+- replacing a fork's full track (`PATCH /api/track/:id/audio`),
+- replacing a stem's audio (`PATCH /api/track/:id/stem/:stemId` with a file).
 
-The fix is to set `app.set("trust proxy", …)` to match the deployment's
-proxy hops. Getting it wrong lets clients spoof `X-Forwarded-For`, so it
-should be configurable rather than set to `true`.
+Renaming a stem is still allowed over quota. `PATCH /api/track/:id` doesn't
+accept audio, and cover art doesn't count towards the quota, so it needs no
+check.
 
-## Storage quota
+### Mixed full tracks were quieter than their stems
 
-### Some upload routes skip the quota check
+`buildMixCommand` now uses `amix` with `normalize=0`. By default `amix`
+divides each input by the number of inputs, so a track regenerated from N
+stems came out N times quieter, and adding or deleting a stem changed the
+level of every other stem.
 
-Only `POST /api/track` runs `checkStorageQuota` before accepting files. These
-routes accept uploads without checking it:
+When the sum goes over full scale, for example after a fork adds a loud stem,
+a limiter (`alimiter`, ceiling about -0.26 dBFS, auto-level off, delay
+compensated) stops it clipping in the 16-bit output.
 
-- `PATCH /api/track/:id`: replaces the full track or cover art.
-- `POST /api/track/:id/stem`: adds a stem to a fork.
-- `PATCH /api/track/:id/audio`: replaces a fork's full track.
+These were checked with FFmpeg 5.1, as installed in the media image:
 
-The media service still charges quota when it processes the files, and full
-track replacement fails over capacity. However, a user who is already over
-quota can upload, and the files reach disk before anything rejects them. Decide
-whether each route should reject over-quota users up front, as track creation
-does.
+- A mix that doesn't clip matches the exact sum of the stems.
+- A mix whose sum would peak at +2.7 dBFS is held at the ceiling, with no
+  clipping.
 
-## Audio
+### Fork-of-fork file sharing and quota refunds
 
-### Mixed full tracks are quieter than their stems
-
-`buildMixCommand` (`packages/media/src/services/audio-mixer.ts`) mixes stems
-with FFmpeg's `amix`. By default `amix` divides each input's volume by the
-number of inputs. A track regenerated from many stems is therefore much quieter
-than the original.
-
-Options:
-
-- Add `normalize=0`, and handle clipping with a limiter.
-- Apply a fixed gain afterwards.
-
-Either way, the result needs listening tests on real tracks.
-
-## Resolved since the test suite was added
-
-- **Fork-of-fork file sharing and quota refunds.** Each stem and full track now
-  records the quota it was charged (`Stem.quotaSeconds`,
-  `Track.fullTrackQuotaSeconds`). Files are deleted only when nothing else
-  references them (`isFileReferencedElsewhere`).
+Each stem and full track now records the quota it was charged
+(`Stem.quotaSeconds`, `Track.fullTrackQuotaSeconds`). Files are deleted only
+when nothing else references them (`isFileReferencedElsewhere`).

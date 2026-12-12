@@ -1,4 +1,5 @@
 import { FileMatch } from "./types";
+import { isCoverArtFile } from "@/utils/coverArt";
 
 export const TRACK_EXTENSIONS = ["xm", "it", "s3m", "mod", "wav", "flac"];
 
@@ -87,7 +88,7 @@ export function processFiles(
       if (baseName && !existingPaths.has(file.name)) {
         trackFiles.set(file.name, file);
       }
-    } else if (file.type.startsWith("image/") && !seenArt.has(file.name)) {
+    } else if (isCoverArtFile(file) && !seenArt.has(file.name)) {
       seenArt.add(file.name);
       artFiles.push(file);
     }

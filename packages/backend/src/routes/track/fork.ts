@@ -17,8 +17,10 @@ import { authenticateTrackAccess } from "./middleware";
 import {
   cleanupUploadedFiles,
   uploadAudioFile,
+  assertNotOverQuota,
+  checkStorageQuota,
 } from "../../middleware/upload";
-import { config } from "../../config";
+import { mediaServiceFetch } from "../../lib/mediaService";
 import { deleteFile } from "../../services/storage";
 
 const router = Router();
@@ -69,14 +71,9 @@ function parseStemData(raw: unknown) {
  * Posts a job to the media service. Throws a 502 if it can't be queued.
  */
 async function queueMediaJob(path: string, body: unknown): Promise<void> {
-  const mediaServiceUrl = config.services.mediaServiceUrl;
-  if (!mediaServiceUrl) {
-    throw new AppError(500, "Media service URL not configured");
-  }
-
   let response: globalThis.Response;
   try {
-    response = await fetch(mediaServiceUrl + path, {
+    response = await mediaServiceFetch(path, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -353,6 +350,11 @@ router.patch(
         );
       }
 
+      // Renaming is allowed over quota, but replacing the audio is an upload
+      if (file) {
+        assertNotOverQuota(req);
+      }
+
       if (
         (data.name && data.name !== stem.name) ||
         (data.type && data.type !== stem.type)
@@ -392,6 +394,7 @@ router.patch(
 router.post(
   "/:id/stem",
   authenticate,
+  checkStorageQuota,
   uploadAudioFile,
   async (req, res, next) => {
     try {
@@ -482,6 +485,7 @@ router.post(
 router.patch(
   "/:id/audio",
   authenticate,
+  checkStorageQuota,
   uploadAudioFile,
   async (req, res, next) => {
     try {
@@ -631,36 +635,33 @@ router.delete("/:id/stem/:stemId", authenticate, async (req, res, next) => {
     }
 
     // Queue track regeneration after stem deletion
-    const mediaServiceUrl = config.services.mediaServiceUrl;
-    if (mediaServiceUrl) {
-      try {
-        const regenerationResponse = await fetch(
-          mediaServiceUrl + "/api/media/regenerate-track",
-          {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              trackId: track.id,
-              reason: "stem_deleted",
-            }),
-          }
-        );
-
-        if (!regenerationResponse.ok) {
-          console.error(
-            "Failed to queue track regeneration:",
-            await regenerationResponse.text()
-          );
-        } else {
-          console.log(
-            "Track regeneration queued successfully after stem deletion"
-          );
+    try {
+      const regenerationResponse = await mediaServiceFetch(
+        "/api/media/regenerate-track",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            trackId: track.id,
+            reason: "stem_deleted",
+          }),
         }
-      } catch (error) {
-        console.error("Error calling track regeneration service:", error);
+      );
+
+      if (!regenerationResponse.ok) {
+        console.error(
+          "Failed to queue track regeneration:",
+          await regenerationResponse.text()
+        );
+      } else {
+        console.log(
+          "Track regeneration queued successfully after stem deletion"
+        );
       }
+    } catch (error) {
+      console.error("Error calling track regeneration service:", error);
     }
 
     res.json({ message: "Stem deleted successfully" });

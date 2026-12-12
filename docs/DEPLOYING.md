@@ -41,3 +41,40 @@ pnpm --filter @wavtopia/core-storage migrate:deploy
 - `20261212000001_add_storage_charge_transferred_notification`: adds the
   `STORAGE_CHARGE_TRANSFERRED` notification type, sent when a fork inherits
   the charge for audio it shares with another track.
+
+## Required environment variables
+
+In production (`NODE_ENV=production`), the backend and media service refuse
+to start without these. Set them in `.env.docker` and run
+`./scripts/distribute-env.sh .env.docker`, which `deploy.sh` also does.
+
+- `JWT_SECRET`: the secret for signing login tokens. Generate it once and
+  keep it, as changing it logs everyone out.
+- `MEDIA_SERVICE_TOKEN`: a shared secret the backend sends to the media
+  service with every request. The script gives both services the same value.
+  Generate it with `openssl rand -hex 32`.
+
+Both services must also use the same `UPLOAD_DIR` (default `/tmp/uploads`),
+as the media service only reads uploads from that directory. The default
+works with `docker-compose.yml`, which mounts the same volume at `/tmp` in
+both containers.
+
+## Reverse proxy and client IPs
+
+Anonymous play counts are rate limited per client IP. The backend takes the
+client IP from `X-Forwarded-For` when the request comes from a trusted proxy,
+set by `TRUST_PROXY`. The default (`loopback, linklocal, uniquelocal`) trusts
+nginx on the same host, including through Docker's published ports, where the
+backend sees Docker's bridge gateway address.
+
+This is only safe while the backend port is reachable from the host alone, as
+`docker-compose.yml` sets up by binding it to `127.0.0.1`. If the backend is
+reachable from a private network, clients on it could fake their IP. In that
+case set `TRUST_PROXY` to the proxy's exact address.
+
+## Media service port
+
+`docker-compose.yml` publishes the media service on `127.0.0.1:3001`. Within
+Docker, the backend container can reach it over the Docker network at
+`http://media:3001`. If `MEDIA_SERVICE_URL` uses that address and nothing on
+the host calls the media service directly, you can remove the published port.

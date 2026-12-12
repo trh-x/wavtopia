@@ -1,5 +1,6 @@
 import React from "react";
 import { BaseDropZone } from "@/components/ui/BaseDropZone";
+import { COVER_ART_ACCEPT } from "@/utils/coverArt";
 
 interface DropZoneProps {
   onFileSelect: (files: File[]) => void;
@@ -27,7 +28,7 @@ export function DropZone({
       disabled={disabled}
       isDragging={isDragging}
       multiple={true}
-      accept=".xm,.it,.s3m,.mod,.wav,.flac,image/*"
+      accept={`.xm,.it,.s3m,.mod,.wav,.flac,${COVER_ART_ACCEPT}`}
     >
       <div className="space-y-3">
         <p className="text-xl font-medium">{label}</p>

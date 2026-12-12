@@ -297,6 +297,71 @@ describe("fork stem and audio uploads", () => {
     expect(res.status).toBe(502);
   });
 
+  it("refuses to add a stem when the user is over quota", async () => {
+    const owner = await createUser({ isOverQuota: true });
+    const source = await createTrack(owner, { isPublic: true });
+    const fork = await createFork(source, owner);
+    const fetchMock = mockMediaService();
+    const before = uploadsOnDisk();
+
+    const res = await request(app)
+      .post(`/api/track/${fork.id}/stem`)
+      .set(authHeader(owner))
+      .field("data", JSON.stringify({ name: "Bass" }))
+      .attach("audioFile", Buffer.from("RIFF"), "bass.wav");
+
+    expect(res.status).toBe(413);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(await prisma.stem.count({ where: { trackId: fork.id } })).toBe(0);
+    expect(uploadsOnDisk()).toEqual(before);
+  });
+
+  it("refuses to replace the full track when the user is over quota", async () => {
+    const owner = await createUser({ isOverQuota: true });
+    const source = await createTrack(owner, { isPublic: true });
+    const fork = await createFork(source, owner);
+    const fetchMock = mockMediaService();
+
+    const res = await request(app)
+      .patch(`/api/track/${fork.id}/audio`)
+      .set(authHeader(owner))
+      .attach("audioFile", Buffer.from("fLaC"), "new.flac");
+
+    expect(res.status).toBe(413);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses to replace a stem's audio over quota, but still allows renaming it", async () => {
+    const owner = await createUser({ isOverQuota: true });
+    const source = await createTrack(owner, { isPublic: true });
+    const fork = await createFork(source, owner);
+    const stem = await createStem(fork, { name: "Drums" });
+    const fetchMock = mockMediaService();
+    const before = uploadsOnDisk();
+
+    const replace = await request(app)
+      .patch(`/api/track/${fork.id}/stem/${stem.id}`)
+      .set(authHeader(owner))
+      .field("data", JSON.stringify({ name: "Replaced" }))
+      .attach("audioFile", Buffer.from("RIFF"), "drums.wav");
+    expect(replace.status).toBe(413);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(uploadsOnDisk()).toEqual(before);
+    // The rejected request changes nothing, including the name
+    expect(
+      (await prisma.stem.findUniqueOrThrow({ where: { id: stem.id } })).name
+    ).toBe("Drums");
+
+    const rename = await request(app)
+      .patch(`/api/track/${fork.id}/stem/${stem.id}`)
+      .set(authHeader(owner))
+      .field("data", JSON.stringify({ name: "Beats" }));
+    expect(rename.status).toBe(200);
+    expect(
+      (await prisma.stem.findUniqueOrThrow({ where: { id: stem.id } })).name
+    ).toBe("Beats");
+  });
+
   it("returns 400 for invalid stem data JSON", async () => {
     const owner = await createUser();
     const source = await createTrack(owner, { isPublic: true });

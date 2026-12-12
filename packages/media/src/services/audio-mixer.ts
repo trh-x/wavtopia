@@ -6,6 +6,14 @@ import { tmpdir } from "os";
 
 const execAsync = promisify(exec);
 
+// The sum of the stems can go over full scale, e.g. when a fork adds a loud
+// stem, and would then clip in the 16-bit output. The limiter only acts on
+// peaks above the ceiling (0.97, about -0.26 dBFS), so mixes that don't clip
+// pass through unchanged. level=0 turns off its auto-level, which would
+// otherwise raise quiet mixes, and latency=1 removes its look-ahead delay so
+// the mix stays aligned with the stems.
+export const MIX_LIMITER = "alimiter=limit=0.97:level=0:latency=1";
+
 /**
  * Builds the FFmpeg command that mixes the stem WAV files into one WAV file.
  */
@@ -14,11 +22,18 @@ export function buildMixCommand(stemPaths: string[], outputPath: string) {
     throw new Error("At least one stem is required to mix a track");
   }
   // For each stem input: -i stem_file.wav
-  // Then use amix filter to combine them: -filter_complex "amix=inputs=N:duration=longest"
+  // Then use amix filter to combine them: -filter_complex "amix=inputs=N:..."
+  // normalize=0 sums the stems unscaled. By default amix divides each input
+  // by the number of inputs, so a track mixed from N stems would be N times
+  // quieter than the original, and adding or removing a stem would change
+  // the level of all the others. Stems rendered from one module add back up
+  // to the original mix, so the plain sum is the right level.
   const inputArgs = stemPaths.map((path) => `-i "${path}"`).join(" ");
   const mixFilter = `amix=inputs=${
     stemPaths.length
-  }:duration=longest:weights=${stemPaths.map(() => "1").join(" ")}`;
+  }:duration=longest:weights=${stemPaths
+    .map(() => "1")
+    .join(" ")}:normalize=0,${MIX_LIMITER}`;
 
   return `ffmpeg -loglevel error ${inputArgs} -filter_complex "${mixFilter}" -c:a pcm_s16le "${outputPath}"`;
 }
