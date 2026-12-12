@@ -249,6 +249,9 @@ are named `*.int.test.ts`.
 
 The tests also run in CI (`.github/workflows/test.yml`).
 
+Issues found while writing the tests, but not yet fixed, are listed in
+[docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md).
+
 ### Project Structure
 
 ```
