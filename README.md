@@ -108,9 +108,9 @@ cp .env.example .env
 ```
 
 The root `.env` is the only one to edit: the package `.env` files are
-generated from it. `pnpm dev` and `pnpm dev:backend` regenerate them when
-`.env` changes (see `distribute-env-if-needed.sh` below). The frontend needs
-no `.env`.
+generated from it. `pnpm dev`, `pnpm dev:backend` and `pnpm dev:media`
+regenerate them when `.env` changes (see `distribute-env-if-needed.sh`
+below). The frontend needs no `.env`.
 
 4. Set up MinIO:
 
@@ -163,9 +163,9 @@ The `scripts/` directory contains several utility scripts:
   - Usage: `./scripts/distribute-env.sh .env.docker`
 - `distribute-env-if-needed.sh`: Runs `distribute-env.sh` only when a package's
   env file is missing or older than the root one (or its `config.ts`).
-  `pnpm dev` and `pnpm dev:backend` run it for the root `.env`, so package
-  `.env` files stay in step with it. If there is no root `.env`, it does
-  nothing. A package `.env` it didn't generate (one written by hand) is saved
+  `pnpm dev`, `pnpm dev:backend` and `pnpm dev:media` run it for the root
+  `.env`, so package `.env` files stay in step with it. If there is no root
+  `.env`, it does nothing. A package `.env` it didn't generate (one written by hand) is saved
   as `.env.bak` before it is overwritten.
 
 ### Database Management
@@ -191,7 +191,7 @@ For local development, you can run core dependencies (PostgreSQL, MinIO, Redis) 
 docker compose --profile development up -d
 
 # Then run services locally:
-cd packages/media && pnpm dev
+pnpm dev:media
 
 # Or run all services locally:
 pnpm dev

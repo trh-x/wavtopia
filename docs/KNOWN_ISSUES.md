@@ -29,6 +29,38 @@ without it they would stay down. A health check on MinIO with
 `condition: service_healthy`, or retrying the connection at startup, would
 fix it.
 
+### Redis rejected part of its saved data when loading it
+
+When production Redis restarted in December 2026, loading its append-only
+file logged many `NOPERM ACLs rules changed between the moment the
+transaction was accumulated and the EXEC call` errors, and skipped those
+transactions. The skipped data was old queue state from January 2026, so
+nothing current was lost, but the cause isn't known: possibly the ACL setup in
+`docker-compose.yml`'s Redis config (`user default off`, with the user created
+in the config file) interacting with how Redis replays `MULTI`/`EXEC` from the
+file. If it isn't fixed, queued jobs could be lost on a restart.
+
+### Old original files left in the server's upload directory
+
+`/tmp/uploads` in production (the `temp_files` volume) still holds 12
+original module files from February 2025, about 1–3 MB each, for tracks
+that were converted long ago. The conversion job now deletes local uploads
+once a track has been converted, so they are probably left over from before
+that. They can be deleted once checked that no track's `original_url` refers
+to them.
+
+### Frontend deployment isn't documented
+
+`deploy-prod` deploys only the backend and media service. DEPLOYING.md doesn't
+say how the frontend is built and deployed, and `deploy.sh` only reminds you
+to do it.
+
+### Docker Compose warns that buildx isn't installed
+
+Builds on the deploy machine log `Docker Compose is configured to build using
+Bake, but buildx isn't installed`. They work, using the classic builder.
+Installing the `docker-buildx` plugin there would remove the warning.
+
 ## Resolved
 
 ### SVG cover art could carry scripts

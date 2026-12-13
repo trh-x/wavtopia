@@ -7,6 +7,7 @@
     "dev": "./scripts/distribute-env-if-needed.sh .env && pnpm -r dev",
     "dev:frontend": "pnpm --filter @wavtopia/frontend dev",
     "dev:backend": "./scripts/distribute-env-if-needed.sh .env && pnpm --filter @wavtopia/backend dev",
+    "dev:media": "./scripts/distribute-env-if-needed.sh .env && pnpm --filter @wavtopia/media dev",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
     "lint:fix": "eslint packages/*/src --ext .ts,.tsx --fix",
