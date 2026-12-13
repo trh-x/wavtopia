@@ -1,9 +1,7 @@
 import { Job, Worker } from "bullmq";
-import { convertModuleToWAV, ConvertedStem } from "../module-converter";
-import { convertWAVToMP3 } from "../../services/mp3-converter";
-import { generateWaveformData } from "../../services/waveform";
+import { convertModuleToWAV } from "../module-converter";
+import { processFullTrack, processStem } from "../track-audio";
 import {
-  StorageFile,
   config,
   deleteLocalFile,
   updateUserStorage,
@@ -29,22 +27,6 @@ export const trackConversionQueue =
 // Set up monitoring
 setupQueueMonitoring(trackConversionQueue, "Conversion");
 
-// Utility function to upload an MP3 file
-async function uploadMp3File(
-  buffer: Buffer,
-  filename: string,
-  directory: string
-): Promise<string> {
-  return uploadFile(
-    {
-      buffer,
-      originalname: `${filename.replace(/[^a-zA-Z0-9._-]/g, "_")}.mp3`,
-      mimetype: "audio/mpeg",
-    } as StorageFile,
-    directory
-  );
-}
-
 // Utility function to clean up uploaded files
 async function cleanupUploadedFiles(
   files: (string | undefined)[]
@@ -68,85 +50,6 @@ function isDiskSpaceError(error: unknown): boolean {
     "code" in error &&
     error.code === "53100"
   );
-}
-
-// Utility function to process a stem
-async function processStem(
-  stem: ConvertedStem,
-  originalName: string,
-  index: number,
-  totalCount: number
-): Promise<{
-  name: string;
-  type: string;
-  index: number;
-  mp3Url: string;
-  mp3SizeBytes: number;
-  waveformData: number[];
-  duration: number;
-}> {
-  console.log(`Processing stem ${index + 1}/${totalCount}: ${stem.name}`);
-
-  // TODO: Make this configurable
-  const kbps = 192;
-  const mp3Buffer = await convertWAVToMP3(stem.buffer, kbps);
-  const stemName = `${originalName}_${stem.name.replace(/[^a-z0-9]/gi, "_")}`;
-
-  const waveformResult = await generateWaveformData(stem.buffer);
-  console.log(`Generated waveform data for stem: ${stem.name}`);
-
-  const mp3Url = await uploadMp3File(mp3Buffer, stemName, "stems/");
-
-  console.log(`Stem ${stem.name} MP3 uploaded`);
-  return {
-    name: stem.name,
-    type: stem.type,
-    index,
-    mp3Url,
-    mp3SizeBytes: mp3Buffer.length,
-    waveformData: waveformResult.peaks,
-    duration: waveformResult.duration,
-  };
-}
-
-// Utility function to process full track
-async function processFullTrack(
-  buffer: Buffer,
-  originalName: string
-): Promise<{
-  mp3Url: string;
-  mp3SizeBytes: number;
-  waveformData: number[];
-  duration: number;
-}> {
-  // Generate waveform data for full track
-  console.log("Generating waveform data for full track...");
-  const waveformResult = await generateWaveformData(buffer);
-  console.log("Full track waveform data generated");
-
-  // Convert full track to MP3
-  console.log("Converting full track to MP3...");
-
-  // TODO: Make this configurable
-  const kbps = 320;
-  const mp3Buffer = await convertWAVToMP3(buffer, kbps);
-  console.log("Full track MP3 conversion complete");
-
-  // Upload MP3 file
-  console.log("Uploading full track MP3 file...");
-  const mp3Url = await uploadMp3File(
-    mp3Buffer,
-    `${originalName}_full`,
-    "tracks/"
-  );
-  console.log("Full track MP3 uploaded");
-
-  return {
-    mp3Url,
-    mp3SizeBytes: mp3Buffer.length,
-    waveformData: waveformResult.peaks,
-    duration: waveformResult.duration,
-  };
 }
 
 export async function trackConversionProcessor(job: Job<TrackConversionJob>) {
