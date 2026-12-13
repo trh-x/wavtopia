@@ -18,9 +18,13 @@ import {
 } from "../../src/services/storage/deletion";
 import { getThresholdDate } from "../../src/services/queue/file-cleanup-queue";
 import {
+  COMPLETED_JOB_RETENTION_SECONDS,
+  FAILED_JOB_RETENTION_SECONDS,
   calculateTotalQuotaSeconds,
+  createQueue,
   quotaSecondsFor,
 } from "../../src/services/queue/common";
+import type { FakeQueue } from "../support/bullmq";
 import { isUploadFileUrl } from "../../src/routes/media";
 import {
   getAudioFileConversionJobId,
@@ -100,6 +104,18 @@ describe("getThresholdDate", () => {
     [{ value: 30, unit: "seconds" as const }, 30 * 1000],
   ])("subtracts %j", (timeframe, ms) => {
     expect(getThresholdDate(timeframe, now).getTime()).toBe(now - ms);
+  });
+});
+
+describe("createQueue", () => {
+  it("removes finished jobs after a while, rather than keeping them forever", () => {
+    const queue = createQueue("test") as unknown as FakeQueue;
+    expect(queue.queueOptions.defaultJobOptions).toEqual({
+      removeOnComplete: { age: COMPLETED_JOB_RETENTION_SECONDS },
+      removeOnFail: { age: FAILED_JOB_RETENTION_SECONDS },
+    });
+    // Long enough to look up a recent job's status
+    expect(COMPLETED_JOB_RETENTION_SECONDS).toBeGreaterThanOrEqual(24 * 60 * 60);
   });
 });
 
