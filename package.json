@@ -19,6 +19,7 @@
     "db:seed": "pnpm --filter @wavtopia/core-storage db:seed",
     "db:mock-stats": "pnpm --filter @wavtopia/core-storage db:mock-stats",
     "minio:setup": "pnpm --filter @wavtopia/core-storage minio:setup",
+    "sync:prod-to-dev": "./scripts/sync-prod-to-dev.sh",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:integration": "pnpm --filter @wavtopia/backend --filter @wavtopia/media --workspace-concurrency=1 test:integration",
