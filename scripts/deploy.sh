@@ -315,11 +315,9 @@ setup_remote() {
 # Function to build a service and capture its image ID
 build_service() {
     local service_name="$1"
-    local temp_file=$(mktemp)
-    
+
     debug_log "Building service: $service_name"
-    debug_log "Using temporary file: $temp_file"
-    
+
     # Set empty registry prefix for local builds to avoid Docker Hub lookup
     export REGISTRY_PREFIX=""
     
@@ -330,7 +328,7 @@ build_service() {
         debug_log "Using build args: $build_args"
     fi
     
-    # Build and capture the image ID
+    # Build the image
     debug_log "Starting build for $service_name..."
     COMPOSE_DOCKER_CLI_BUILD=1 docker compose --profile build build $build_args "$service_name" 2>&1 | while read -r line; do
         if [ "$DEBUG" = true ]; then
@@ -338,19 +336,22 @@ build_service() {
         else
             echo "$line"
         fi
-        if [[ $line =~ "writing image sha256:" ]]; then
-            echo "$line" | sed -n 's/.*sha256:\([a-f0-9]*\).*/sha256:\1/p' > "$temp_file"
-            debug_log "${service_name} image ID: $(cat "$temp_file")"
-        fi
     done
+    # The pipeline's status is the loop's, so check the build's own status
+    local build_status=${PIPESTATUS[0]}
+    if [ "$build_status" -ne 0 ]; then
+        echo "Error: Failed to build $service_name (exit status $build_status)"
+        exit 1
+    fi
 
-    new_docker_image_id=$(cat "$temp_file")
+    # Ask Docker for the image ID rather than reading it from the build output,
+    # whose format depends on the image store (the containerd store doesn't
+    # print "writing image sha256:...")
+    new_docker_image_id=$(docker image inspect --format '{{.Id}}' "wavtopia-${service_name}" 2>/dev/null || true)
     debug_log "Build complete. Image ID: $new_docker_image_id"
-    rm "$temp_file"
-    
-    # Check if build was successful
+
     if [ -z "$new_docker_image_id" ]; then
-        echo "Error: Failed to build $service_name"
+        echo "Error: Built $service_name, but couldn't find the wavtopia-${service_name} image"
         exit 1
     fi
 }
