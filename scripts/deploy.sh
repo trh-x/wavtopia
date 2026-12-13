@@ -179,8 +179,7 @@ setup_tunnel() {
         exit 1
     fi
     
-    # Set up cleanup trap
-    trap cleanup_tunnel EXIT
+    # The EXIT trap (see on_exit) closes the tunnel
     
     # Wait for tunnel to be ready
     echo "Testing tunnel connection..."
@@ -478,8 +477,12 @@ deploy_prod() {
     
     local compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production)
 
+    # Update the other services' images (PostgreSQL, MinIO, Redis). If one
+    # can't be pulled, the server's existing copy is used: MinIO's images were
+    # removed from Docker Hub, for example. The backend and media images were
+    # pulled above, so a failure to pull them has already stopped the deploy.
     debug_log "Pulling production service images"
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" pull
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" pull --ignore-pull-failures
 
     # Start (only) the database, so that migrations can run before the new
     # code does: the new backend and media service may rely on schema changes
@@ -620,6 +623,21 @@ verify_prod_volumes() {
 
     echo "All required volume directories exist!"
 }
+
+# Switch back to the default Docker context if a command exits (or fails)
+# while the production one is active, so later builds don't run on the server
+restore_default_context() {
+    if [ "$(docker context show 2>/dev/null)" = "wavtopia-prod" ]; then
+        echo "Switching back to the default Docker context..."
+        docker context use default >/dev/null
+    fi
+}
+
+on_exit() {
+    cleanup_tunnel
+    restore_default_context
+}
+trap on_exit EXIT
 
 # Main command execution
 case $COMMAND in

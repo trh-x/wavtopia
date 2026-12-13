@@ -4,7 +4,19 @@ Issues found while the test suite was being added, but not fixed at the time,
 are listed here. When you fix one, add a test that describes the intended
 behaviour, then move it to the resolved list.
 
-There are no open issues.
+### The MinIO image can no longer be pulled
+
+`docker-compose.yml` uses `minio/minio`, which was removed from Docker Hub in
+September 2026; pulls fail with "pull access denied". Reportedly quay.io no
+longer allows anonymous pulls of it either. `deploy-prod` therefore keeps the
+copy of the image already on the server, which dates from 2025. A new server,
+or one without the image, can't start MinIO. Advisories published in 2026
+reportedly affect the last free MinIO releases, so the old image shouldn't be
+kept for long, even though MinIO's ports are bound to `127.0.0.1`.
+
+Fixing this means choosing a replacement: a maintained MinIO build from
+another registry, a MinIO image built from source, or another S3-compatible
+store (which would need its data migrated).
 
 ## Resolved
 
