@@ -40,15 +40,6 @@ nothing current was lost, but the cause isn't known: possibly the ACL setup in
 in the config file) interacting with how Redis replays `MULTI`/`EXEC` from the
 file. If it isn't fixed, queued jobs could be lost on a restart.
 
-### Old original files left in the server's upload directory
-
-`/tmp/uploads` in production (the `temp_files` volume) still holds 12
-original module files from February 2025, about 1–3 MB each, for tracks
-that were converted long ago. The conversion job now deletes local uploads
-once a track has been converted, so they are probably left over from before
-that. They can be deleted once checked that no track's `original_url` refers
-to them.
-
 ### Frontend deployment isn't documented
 
 `deploy-prod` deploys only the backend and media service. DEPLOYING.md doesn't
@@ -62,6 +53,13 @@ Bake, but buildx isn't installed`. They work, using the classic builder.
 Installing the `docker-buildx` plugin there would remove the warning.
 
 ## Resolved
+
+### Old original files were left in the server's upload directory
+
+`/tmp/uploads` in production held 12 original files (11 modules and a cover)
+from February 2025, uploaded before the conversion job deleted local uploads
+once a track was converted. Each had an identical copy in MinIO that its
+track uses, so they were deleted in December 2026.
 
 ### SVG cover art could carry scripts
 
