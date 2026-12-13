@@ -1,6 +1,10 @@
 # Services for the integration test suite (`pnpm test:integration`).
 # Uses non-default ports and tmpfs storage so it doesn't clash with the
-# development services and starts from a clean state every time.
+# development services and starts from a clean state every time. Its own
+# project name keeps it apart from the development project, which would
+# otherwise list these containers as orphans.
+name: wavtopia-test
+
 services:
   postgres-test:
     image: postgres:14-alpine

@@ -2,25 +2,32 @@
 
 set -e
 
-# This script distributes environment variables from a root .env file to package-specific .env files
-# based on their usage in each package's config.ts file.
+# This script distributes environment variables from a root env file (.env.local or .env.production)
+# to package-specific env files, based on their usage in each package's config.ts file.
+#
+# The package files are named after the root one, except that .env.local's are named .env: the
+# file that dotenv and the Prisma CLI load. So .env.local makes packages/*/.env, for local
+# development, and .env.production makes packages/*/.env.production, which the image builds copy in.
 #
 # Special handling for core-storage package:
 # - core-storage is a library package used by both backend and media services
 # - Its environment variables are automatically included in both backend and media .env files
 # - core-storage also gets its own .env file for running CLI tools
 #
-# Usage: ./scripts/distribute-env.sh <.env file>
-# Example: ./scripts/distribute-env.sh .env.docker
+# Usage: ./scripts/distribute-env.sh <env file>
+# Example: ./scripts/distribute-env.sh .env.production
 
 # Check if an argument is provided
 if [ $# -ne 1 ]; then
-    echo "Usage: $0 <.env file>"
-    echo "Example: $0 .env.docker"
+    echo "Usage: $0 <env file>"
+    echo "Example: $0 .env.production"
     exit 1
 fi
 
 SOURCE_ENV="$1"
+# The name of the packages' copies (see above)
+PACKAGE_ENV=$(basename "$SOURCE_ENV")
+PACKAGE_ENV="${PACKAGE_ENV%.local}"
 
 # Check if source env file exists
 if [ ! -f "$SOURCE_ENV" ]; then
@@ -103,7 +110,7 @@ if [ -f "packages/core-storage/src/config.ts" ]; then
     CORE_STORAGE_VARS=$(extract_env_vars "packages/core-storage/src/config.ts")
     
     # Create env file for core-storage first
-    target_env="packages/core-storage/$(basename $SOURCE_ENV)"
+    target_env="packages/core-storage/$PACKAGE_ENV"
     create_package_env "packages/core-storage" "packages/core-storage/src/config.ts" "$target_env" "$SOURCE_ENV" "$CORE_STORAGE_VARS"
 fi
 
@@ -113,7 +120,7 @@ for package_dir in packages/*; do
         config_file="$package_dir/src/config.ts"
         if [ -f "$config_file" ]; then
             # Create the same type of env file in the package
-            target_env="$package_dir/$(basename $SOURCE_ENV)"
+            target_env="$package_dir/$PACKAGE_ENV"
             create_package_env "$package_dir" "$config_file" "$target_env" "$SOURCE_ENV" "$CORE_STORAGE_VARS"
         fi
     fi

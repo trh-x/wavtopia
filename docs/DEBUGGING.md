@@ -114,7 +114,7 @@ This document provides tips and common solutions for debugging issues in the Wav
 1. **MinIO Connection Problems**
 
    - Verify MinIO server is running
-   - Check connection settings in `.env`
+   - Check connection settings in `.env.local`
    - Debug steps:
      ```typescript
      // Add in services/storage.ts
@@ -143,7 +143,7 @@ This document provides tips and common solutions for debugging issues in the Wav
    - Verify foreign key constraints
 
 2. **Connection Issues**
-   - Check database URL in `.env`
+   - Check database URL in `.env.local`
    - Verify database server is running
    - Check connection pool settings
 
@@ -237,7 +237,7 @@ This document provides tips and common solutions for debugging issues in the Wav
 
 ### Environment Variables
 
-- Check `.env.example` for required variables
+- Check `.env.local.example` for required variables
 - Verify all required variables are set
 - Check variable formatting and values
 

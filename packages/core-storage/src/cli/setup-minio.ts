@@ -2,8 +2,13 @@ import "dotenv/config";
 import { exec } from "child_process";
 import { promisify } from "util";
 import { minioSetupConfig } from "./config";
+import { redactSecrets } from "./redact";
 
 const execAsync = promisify(exec);
+
+// The mc commands take passwords as arguments, and a failed command's error
+// quotes its command line, so errors are redacted before they can be printed
+const secrets = [minioSetupConfig.rootPassword, minioSetupConfig.password];
 
 async function waitForMinIO(timeoutMs = 30000): Promise<void> {
   const startTime = Date.now();
@@ -22,11 +27,16 @@ async function waitForMinIO(timeoutMs = 30000): Promise<void> {
 }
 
 async function runMinIOCommand(command: string): Promise<void> {
-  const { stderr } = await execAsync(
-    `docker compose exec -T minio ${command}`
-  );
+  let stderr: string;
+  try {
+    ({ stderr } = await execAsync(`docker compose exec -T minio ${command}`));
+  } catch (err) {
+    throw new Error(
+      redactSecrets(err instanceof Error ? err.message : String(err), secrets)
+    );
+  }
   if (stderr) {
-    throw new Error(stderr);
+    throw new Error(redactSecrets(stderr, secrets));
   }
 }
 
@@ -91,9 +101,9 @@ async function setupMinIO() {
     }
 
     console.log("\n✅ MinIO setup completed successfully");
-    console.log("Application should now use these credentials:");
-    console.log(`Access Key: ${minioSetupConfig.user}`);
-    console.log(`Secret Key: ${minioSetupConfig.password}`);
+    console.log(
+      `The application connects as '${minioSetupConfig.user}' (MINIO_USER), with MINIO_PASSWORD from the env file`
+    );
   } catch (err) {
     console.error("Error setting up MinIO:", err);
     process.exit(1);

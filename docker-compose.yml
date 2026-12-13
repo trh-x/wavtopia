@@ -9,7 +9,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wavtopia}
       POSTGRES_DB: ${POSTGRES_DB:-wavtopia}
     ports:
-      - "127.0.0.1:5432:5432"
+      # POSTGRES_HOST_PORT (in .env.local) moves the host side, for a
+      # machine where 5432 is taken
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:

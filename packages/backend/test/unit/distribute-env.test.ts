@@ -46,19 +46,23 @@ describe("scripts/distribute-env.sh", () => {
       fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
       fs.copyFileSync(path.join(repoRoot, file), path.join(dir, file));
     }
-    fs.writeFileSync(path.join(dir, ".env.docker"), SOURCE_ENV);
-    execFileSync("bash", [path.join(repoRoot, "scripts/distribute-env.sh"), ".env.docker"], {
+    distribute(".env.production");
+  });
+
+  function distribute(sourceName: string) {
+    fs.writeFileSync(path.join(dir, sourceName), SOURCE_ENV);
+    execFileSync("bash", [path.join(repoRoot, "scripts/distribute-env.sh"), sourceName], {
       cwd: dir,
       stdio: "pipe",
     });
-  });
+  }
 
   afterEach(() => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("gives the backend every variable its config reads, plus core-storage's", () => {
-    const vars = readVars(path.join(dir, "packages/backend/.env.docker"));
+    const vars = readVars(path.join(dir, "packages/backend/.env.production"));
     expect(vars).toEqual(
       expect.arrayContaining([
         "JWT_SECRET",
@@ -76,7 +80,7 @@ describe("scripts/distribute-env.sh", () => {
   });
 
   it("gives the media service every variable its config reads, plus core-storage's", () => {
-    const vars = readVars(path.join(dir, "packages/media/.env.docker"));
+    const vars = readVars(path.join(dir, "packages/media/.env.production"));
     expect(vars).toEqual(
       expect.arrayContaining([
         "MEDIA_SERVICE_TOKEN",
@@ -87,5 +91,15 @@ describe("scripts/distribute-env.sh", () => {
       ])
     );
     expect(vars).not.toContain("JWT_SECRET");
+  });
+
+  // dotenv and the Prisma CLI load .env, so the local environment's package
+  // copies must have that name for pnpm dev and the CLI tools to see them
+  it("names the package copies of .env.local .env", () => {
+    distribute(".env.local");
+    for (const pkg of ["backend", "media", "core-storage"]) {
+      expect(readVars(path.join(dir, `packages/${pkg}/.env`))).toContain("DATABASE_URL");
+      expect(fs.existsSync(path.join(dir, `packages/${pkg}/.env.local`))).toBe(false);
+    }
   });
 });

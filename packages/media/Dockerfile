@@ -51,7 +51,7 @@ ENV XDG_RUNTIME_DIR=/run/user/1000
 ENV SDL_AUDIODRIVER=disk
 
 # Copy env file for the media service
-COPY .env.docker .env
+COPY .env.production .env
 
 ENV NODE_ENV=production
 

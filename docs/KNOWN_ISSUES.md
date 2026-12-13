@@ -18,6 +18,14 @@ Fixing this means choosing a replacement: a maintained MinIO build from
 another registry, a MinIO image built from source, or another S3-compatible
 store (which would need its data migrated).
 
+Until then, a development machine can copy the server's image over the
+`wavtopia-prod` Docker context (see DEPLOYING.md), which only reads from the
+server:
+
+```bash
+docker --context wavtopia-prod save minio/minio:latest | docker --context default load
+```
+
 ### The backend and media service crash if MinIO isn't ready
 
 Both services connect to MinIO at startup and exit if it refuses the

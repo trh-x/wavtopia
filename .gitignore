@@ -16,8 +16,8 @@ tsconfig.tsbuildinfo
 # Environment variables
 .env
 .env.*
-!.env.example
-!.env.docker.example
+!.env.local.example
+!.env.production.example
 
 # Logs
 *.log
