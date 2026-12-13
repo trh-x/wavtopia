@@ -100,12 +100,17 @@ pnpm install
 3. Set up environment variables:
 
 ```bash
-# Copy example env files
-cp packages/backend/.env.example packages/backend/.env
-cp packages/frontend/.env.example packages/frontend/.env
+# Copy the example env file, then edit .env with your configuration
+cp .env.example .env
 
-# Edit the .env files with your configuration
+# Copy the variables each package needs into packages/*/.env
+./scripts/distribute-env.sh .env
 ```
+
+The root `.env` is the only one to edit: the package `.env` files are
+generated from it. `pnpm dev` and `pnpm dev:backend` regenerate them when
+`.env` changes (see `distribute-env-if-needed.sh` below). The frontend needs
+no `.env`.
 
 4. Set up MinIO:
 
@@ -137,8 +142,8 @@ pnpm db:bootstrap
 pnpm dev
 
 # Or start services individually:
-cd packages/frontend && pnpm dev
-cd packages/backend && pnpm dev
+pnpm dev:frontend
+pnpm dev:backend
 ```
 
 ### Utility Scripts
@@ -156,6 +161,12 @@ The `scripts/` directory contains several utility scripts:
   - Takes a source .env file and creates package-specific versions
   - Only includes variables used by each package's config.ts
   - Usage: `./scripts/distribute-env.sh .env.docker`
+- `distribute-env-if-needed.sh`: Runs `distribute-env.sh` only when a package's
+  env file is missing or older than the root one (or its `config.ts`).
+  `pnpm dev` and `pnpm dev:backend` run it for the root `.env`, so package
+  `.env` files stay in step with it. If there is no root `.env`, it does
+  nothing. A package `.env` it didn't generate (one written by hand) is saved
+  as `.env.bak` before it is overwritten.
 
 ### Database Management
 
@@ -319,22 +330,9 @@ The backend provides the following main endpoints:
 
 ### Environment Setup
 
-Make sure your `.env` files contain the following variables:
-
-```bash
-# packages/backend/.env
-DATABASE_URL="postgresql://user:password@localhost:5432/wavtopia"
-JWT_SECRET="your-secret-key"
-MINIO_ENDPOINT="localhost"
-MINIO_PORT="9000"
-MINIO_USER="minioadmin"
-MINIO_PASSWORD="minioadmin"
-MINIO_BUCKET="wavtopia"
-MILKYCLI_PATH="/usr/local/bin/milkycli"
-
-# packages/frontend/.env
-VITE_API_URL="http://localhost:3002"
-```
+All variables are set in the root `.env`; see `.env.example` for the full
+list. If a service doesn't pick up a change, check that its generated
+`packages/*/.env` is up to date, or run `./scripts/distribute-env.sh .env`.
 
 ## License
 
