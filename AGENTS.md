@@ -53,23 +53,21 @@ before you run it.
 
 ## Code conventions
 
-- **Prisma**: in backend, media and frontend code, import Prisma types and the
-  client from `@wavtopia/core-storage`, never from `@prisma/client`. If a type
-  is missing, add it to the re-exports in `packages/core-storage/src/index.ts`.
-- **Schema changes**: the schema is split across
-  `packages/core-storage/prisma/schema/*.prisma` (Prisma's schema folder
-  feature). After editing it, create a migration against the development
-  database with
+- **Prisma**: import Prisma types and the client from `@wavtopia/core-storage`,
+  never from `@prisma/client`. If a type is missing, add it to the re-exports
+  in `packages/core-storage/src/index.ts`.
+- **core-storage in the frontend**: import only types, with `import type`. The
+  package's entry point loads the Prisma client, MinIO and server config, so
+  a runtime import (an enum value such as `LicenseType.CC_BY`, or a function)
+  would pull server code into the browser bundle. Where the frontend needs an
+  enum's values, keep a local copy, as `api/client.ts` does for
+  `NotificationType`.
+- **Schema changes**: after editing `packages/core-storage/prisma/schema/`,
+  create a migration with
   `pnpm --filter @wavtopia/core-storage exec prisma migrate dev --name <name>`.
-  Do not edit migrations that have already been applied.
-- **Functions**: use the `function` keyword by default. Use arrow functions
-  only for callbacks and for functions returned from other functions.
-- **React components**: one component per file, and the file name matches the
-  PascalCase component name. Use a typed `Props` interface. Move reusable logic
-  into hooks.
-- **Organization**: group code by feature (components, hooks, utils and types
-  together), not by technical layer. Shared and infrastructure code is the
-  exception.
+- **Frontend layout**: code used by only one page lives in that page's folder
+  (`pages/BulkUploadTrack/components/`). Shared code goes in the top-level
+  folders, with components grouped by feature (`components/track-details/`).
 - **Config**: environment variables are read only in each Node package's
   `src/config.ts`. The backend and media service export
   `loadConfig(env = process.env)`, so read variables there as `env.NAME`.
