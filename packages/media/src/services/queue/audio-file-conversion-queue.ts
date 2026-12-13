@@ -57,9 +57,6 @@ async function uploadAudioFile(
   );
 }
 
-// Re-exported for existing importers
-export { isModuleFormat };
-
 /**
  * The job ID for a conversion, so that the same conversion can't be queued
  * more than once at a time.

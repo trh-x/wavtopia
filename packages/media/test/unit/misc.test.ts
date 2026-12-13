@@ -26,10 +26,8 @@ import {
 } from "../../src/services/queue/common";
 import type { FakeQueue } from "../support/bullmq";
 import { isUploadFileUrl } from "../../src/routes/media";
-import {
-  getAudioFileConversionJobId,
-  isModuleFormat,
-} from "../../src/services/queue/audio-file-conversion-queue";
+import { getAudioFileConversionJobId } from "../../src/services/queue/audio-file-conversion-queue";
+import { isModuleFormat } from "../../src/services/module-converter";
 import { loadConfig } from "../../src/config";
 
 afterEach(() => {
