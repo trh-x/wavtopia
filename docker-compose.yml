@@ -70,7 +70,11 @@ services:
 
       # Basic settings
       port 6379
-      bind 127.0.0.1
+      # Listen on every interface in the container, so that the backend and
+      # media containers can connect over the compose network. 127.0.0.1
+      # here would refuse them. On the host, the published port is bound to
+      # 127.0.0.1, and a password is required.
+      bind 0.0.0.0
 
       # Persistence
       appendonly yes

@@ -18,6 +18,17 @@ Fixing this means choosing a replacement: a maintained MinIO build from
 another registry, a MinIO image built from source, or another S3-compatible
 store (which would need its data migrated).
 
+### The backend and media service crash if MinIO isn't ready
+
+Both services connect to MinIO at startup and exit if it refuses the
+connection. `docker-compose.yml` only waits for MinIO's container to start
+(`condition: service_started`), not for MinIO to accept connections, so on a
+deploy or a server restart they can crash several times before MinIO is
+ready. In production, `restart: unless-stopped` restarts them until it is;
+without it they would stay down. A health check on MinIO with
+`condition: service_healthy`, or retrying the connection at startup, would
+fix it.
+
 ## Resolved
 
 ### SVG cover art could carry scripts
