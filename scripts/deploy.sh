@@ -149,7 +149,7 @@ setup_tunnel() {
     echo "Setting up SSH tunnel for registry access..."
     
     # Check for existing process on the port
-    if ss -ln | egrep -q "^tcp.*:${REGISTRY_PORT}\\b"; then
+    if ss -ln 2>/dev/null | egrep -q "^tcp.*:${REGISTRY_PORT}\\b"; then
         echo "Error: Port ${REGISTRY_PORT} is already in use"
         echo "Please stop any existing process using this port and try again"
         exit 1
@@ -166,7 +166,7 @@ setup_tunnel() {
     # Wait for tunnel to be established and get PID
     echo "Waiting for tunnel to be established..."
     for i in {1..5}; do
-        TUNNEL_PID=$(ss -lpn | grep ":${REGISTRY_PORT}" | grep -o 'pid=\([0-9]*\)' | cut -d= -f2)
+        TUNNEL_PID=$(ss -lpn 2>/dev/null | grep ":${REGISTRY_PORT}" | grep -o 'pid=\([0-9]*\)' | cut -d= -f2)
         if [ -n "$TUNNEL_PID" ]; then
             echo "Tunnel established with PID ${TUNNEL_PID}"
             break
@@ -399,6 +399,8 @@ deploy_prod() {
     echo "Deploying to production server..."
     debug_log "Starting deployment process"
     debug_log "Using Docker volumes base path: $DOCKER_VOLUMES_BASE"
+
+    check_compose_credentials
     
     check_prod_connection
 
@@ -578,6 +580,61 @@ seed_prod() {
     echo "Production database seeded successfully!"
 }
 
+# Reads a variable's value from an env file (the last assignment, without
+# surrounding quotes), or nothing if it isn't set there
+read_env_value() {
+    local name="$1"
+    local file="$2"
+    [ -f "$file" ] || return 0
+    grep -E "^${name}=" "$file" | tail -n 1 | cut -d= -f2- | sed -E "s/^\"(.*)\"$/\\1/; s/^'(.*)'$/\\1/"
+}
+
+# Docker Compose fills in the PostgreSQL, MinIO and Redis containers'
+# credentials from the root .env (or the shell environment, or the defaults in
+# docker-compose.yml), but the backend and media service get theirs from
+# .env.docker. If they differ, the services can't connect: Redis, for one,
+# takes its password from the root .env each time it starts. Only variable
+# names are printed, never values.
+check_compose_credentials() {
+    # Each name, with its default in docker-compose.yml
+    local vars=(
+        "POSTGRES_USER=wavtopia"
+        "POSTGRES_PASSWORD=wavtopia"
+        "POSTGRES_DB=wavtopia"
+        "MINIO_ROOT_USER=wavtopia"
+        "MINIO_ROOT_PASSWORD=wavtopia123"
+        "REDIS_USERNAME=wavtopia"
+        "REDIS_PASSWORD=wavtopia123"
+    )
+    local mismatched=()
+    local entry name default compose_value docker_value
+    for entry in "${vars[@]}"; do
+        name="${entry%%=*}"
+        default="${entry#*=}"
+        docker_value=$(read_env_value "$name" .env.docker)
+        # Nothing to compare if the services don't set it
+        [ -n "$docker_value" ] || continue
+        if [ -n "${!name}" ]; then
+            compose_value="${!name}"
+        else
+            compose_value=$(read_env_value "$name" .env)
+            compose_value="${compose_value:-$default}"
+        fi
+        if [ "$compose_value" != "$docker_value" ]; then
+            mismatched+=("$name")
+        fi
+    done
+
+    if [ ${#mismatched[@]} -gt 0 ]; then
+        echo "Error: these credentials differ between .env.docker and what Docker Compose"
+        echo "uses (the root .env, the shell environment or docker-compose.yml's defaults):"
+        printf '  - %s\n' "${mismatched[@]}"
+        echo "Make them match before deploying. See \".env.docker\" in docs/DEPLOYING.md."
+        exit 1
+    fi
+    debug_log "Compose credentials match .env.docker"
+}
+
 # Function to verify production volume directories
 verify_prod_volumes() {
     echo "Verifying production volume directories..."
@@ -666,6 +723,7 @@ case $COMMAND in
         docker compose --profile development up -d
         ;;
     "up-prod")
+        check_compose_credentials
         build_workspace
         build_tools
         build_media

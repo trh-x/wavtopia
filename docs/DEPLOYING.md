@@ -45,7 +45,9 @@ containers' credentials (`POSTGRES_*`, `MINIO_ROOT_*`, `REDIS_USERNAME`,
 `REDIS_PASSWORD`), falling back to the defaults in `docker-compose.yml`.
 Those must match the credentials in `.env.docker`. PostgreSQL and MinIO only
 use theirs when their data volume is first created, but Redis is configured
-with them each time its container starts.
+with them each time its container starts. `deploy-prod` and `up-prod` check
+that they match before building anything, and stop if they don't, naming the
+variables that differ.
 
 ## Run database migrations before deploying new code
 

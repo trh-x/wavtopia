@@ -40,7 +40,10 @@ extract_env_vars() {
 create_package_env() {
     local package_dir="$1"
     local config_file="$2"
-    local target_env="$3"
+    # Write to a temporary file and rename it when complete, so that a failure
+    # can't leave a partial file that looks up to date
+    local final_env="$3"
+    local target_env="$3.tmp"
     local source_env="$4"
     local core_storage_vars="$5"
     
@@ -90,7 +93,8 @@ create_package_env() {
         fi
     done < "$source_env"
     
-    echo "Created $(basename $target_env) for $(basename $package_dir)"
+    mv "$target_env" "$final_env"
+    echo "Created $(basename $final_env) for $(basename $package_dir)"
 }
 
 # First, get core-storage env vars since they'll be needed by other packages
