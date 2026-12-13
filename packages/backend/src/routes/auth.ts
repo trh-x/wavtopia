@@ -1,8 +1,9 @@
 import { Router } from "express";
 import { z } from "zod";
-import { authenticate } from "../middleware/auth";
-import { AppError } from "../middleware/errorHandler";
+import { authenticate, optionalAuthenticate } from "../middleware/auth";
+import { AppError, asyncHandler } from "../middleware/errorHandler";
 import { prisma } from "../lib/prisma";
+import { Prisma } from "@wavtopia/core-storage";
 import { signup, login, getUserById } from "../services/auth";
 import { getEnabledFeatureFlags } from "../services/featureFlags";
 import { createNotificationForAllAdmins } from "../services/notifications";
@@ -10,19 +11,23 @@ import { createNotificationForAllAdmins } from "../services/notifications";
 const router = Router();
 
 const signupSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().pipe(z.string().email()),
   username: z.string().min(3).max(30),
   password: z.string().min(8),
   inviteCode: z.string().optional(),
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().pipe(z.string().email()),
   password: z.string(),
 });
 
 const requestEarlyAccessSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().toLowerCase().pipe(z.string().email()),
+});
+
+const userLookupSchema = z.object({
+  email: z.string().trim().toLowerCase().pipe(z.string().email()),
 });
 
 router.post("/signup", async (req, res, next) => {
@@ -74,28 +79,39 @@ router.get("/me", authenticate, async (req, res, next) => {
   }
 });
 
-// Get all users (excluding sensitive information)
-router.get("/users", authenticate, async (req, res, next) => {
-  try {
-    const users = await prisma.user.findMany({
+// Look up a single user by email (e.g. to share a track with them). Only the
+// public profile is returned, so that user emails can't be enumerated.
+router.get(
+  "/users/lookup",
+  authenticate,
+  asyncHandler(async (req, res) => {
+    const { email } = userLookupSchema.parse(req.query);
+    const user = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
       select: {
         id: true,
-        email: true,
         username: true,
       },
     });
-    res.json(users);
-  } catch (error) {
-    next(error);
-  }
-});
+
+    if (!user) {
+      throw new AppError(404, "User not found");
+    }
+
+    res.json(user);
+  })
+);
 
 // TODO: Move this out of auth, as the user is not required to be logged in
-router.get("/enabled-features", async (req, res, next) => {
-  // Get the feature flags that are enabled for the user
-  const flags = await getEnabledFeatureFlags(req.user?.id);
-  res.json({ flags });
-});
+router.get(
+  "/enabled-features",
+  optionalAuthenticate,
+  asyncHandler(async (req, res) => {
+    // Get the feature flags that are enabled for the user (if logged in)
+    const flags = await getEnabledFeatureFlags(req.user?.id);
+    res.json({ flags });
+  })
+);
 
 router.post("/request-early-access", async (req, res, next) => {
   try {
@@ -111,13 +127,25 @@ router.post("/request-early-access", async (req, res, next) => {
       return res.json({ success: true });
     }
 
-    // Create new request
-    const request = await prisma.earlyAccessRequest.create({
-      data: {
-        email,
-        status: "PENDING",
-      },
-    });
+    // Create new request. A concurrent request for the same email is treated
+    // the same as an existing request.
+    let request;
+    try {
+      request = await prisma.earlyAccessRequest.create({
+        data: {
+          email,
+          status: "PENDING",
+        },
+      });
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === "P2002"
+      ) {
+        return res.json({ success: true });
+      }
+      throw error;
+    }
 
     // Create notifications for all admin users
     await createNotificationForAllAdmins({

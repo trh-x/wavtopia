@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import { AppError } from "../../middleware/errorHandler";
 import { authenticate } from "../../middleware/auth";
 import { z } from "zod";
-import { TrackStatus } from "@wavtopia/core-storage";
+import { Role, TrackStatus } from "@wavtopia/core-storage";
 import { prisma } from "../../lib/prisma";
 
 // TODO: Extend Request type to include user property
@@ -11,7 +11,10 @@ const router = Router();
 
 // Schema for track sharing
 const shareTrackSchema = z.object({
-  userIds: z.array(z.string()),
+  userIds: z
+    .array(z.string().uuid())
+    .min(1)
+    .transform((ids) => [...new Set(ids)]),
 });
 
 // Share a track with other users
@@ -35,17 +38,26 @@ router.post(
         throw new AppError(404, "Track not found or you don't have permission");
       }
 
-      // Create share records
-      const shares = await prisma.$transaction(
-        userIds.map((userId) =>
-          prisma.trackShare.create({
-            data: {
-              trackId: track.id,
-              userId,
-            },
-          })
-        )
-      );
+      if (userIds.includes(req.user!.id)) {
+        throw new AppError(400, "You can't share a track with yourself");
+      }
+
+      const existingUsers = await prisma.user.count({
+        where: { id: { in: userIds } },
+      });
+      if (existingUsers !== userIds.length) {
+        throw new AppError(400, "One or more users not found");
+      }
+
+      // Create share records, ignoring users it's already shared with
+      await prisma.trackShare.createMany({
+        data: userIds.map((userId) => ({ trackId: track.id, userId })),
+        skipDuplicates: true,
+      });
+
+      const shares = await prisma.trackShare.findMany({
+        where: { trackId: track.id, userId: { in: userIds } },
+      });
 
       res.json({ message: "Track shared successfully", shares });
     } catch (error) {
@@ -100,16 +112,19 @@ router.patch(
     try {
       const { isPublic } = z.object({ isPublic: z.boolean() }).parse(req.body);
 
-      // First check if the track exists and belongs to the user
+      // First check if the track exists and is visible to the user
+      const isAdmin = req.user!.role === Role.ADMIN;
       const existingTrack = await prisma.track.findFirst({
         where: {
           id: req.params.id,
           status: TrackStatus.ACTIVE,
-          OR: [
-            { userId: req.user!.id },
-            { sharedWith: { some: { userId: req.user!.id } } },
-            { isPublic: true },
-          ],
+          ...(!isAdmin && {
+            OR: [
+              { userId: req.user!.id },
+              { sharedWith: { some: { userId: req.user!.id } } },
+              { isPublic: true },
+            ],
+          }),
         },
       });
 
@@ -117,8 +132,8 @@ router.patch(
         throw new AppError(404, "Track not found or you don't have permission");
       }
 
-      // Only allow the owner to change visibility
-      if (existingTrack.userId !== req.user!.id) {
+      // Only allow the owner (or an admin) to change visibility
+      if (existingTrack.userId !== req.user!.id && !isAdmin) {
         throw new AppError(
           403,
           "Only the track owner can change visibility settings"

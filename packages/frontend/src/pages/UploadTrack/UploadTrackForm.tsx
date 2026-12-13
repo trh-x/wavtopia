@@ -1,4 +1,5 @@
 import { DropZone } from "@/components/ui/DropZone";
+import { COVER_ART_ACCEPT, isCoverArtFile } from "@/utils/coverArt";
 import { StemUpload, StemFile } from "@/components/ui/StemUpload";
 import { TrackForm, BaseTrackFormData } from "@/components/forms/TrackForm";
 import { useForm } from "@/hooks/useForm";
@@ -88,13 +89,11 @@ export function UploadTrackForm({
             <p className="text-gray-400">Click to select files</p>
           </div>
         }
-        accept=".xm,.it,.s3m,.mod,.wav,.flac,image/*"
+        accept={`.xm,.it,.s3m,.mod,.wav,.flac,${COVER_ART_ACCEPT}`}
         multiple={true}
         onFileSelect={(files) => {
           // First process any image files to ensure they're handled first for preview
-          const imageFiles = files.filter((file) =>
-            file.type.startsWith("image/")
-          );
+          const imageFiles = files.filter(isCoverArtFile);
           const trackFiles = files.filter((file) =>
             file.name.toLowerCase().match(/\.(xm|it|s3m|mod|wav|flac)$/)
           );

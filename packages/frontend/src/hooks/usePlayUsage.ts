@@ -2,6 +2,7 @@ import { useRef, useEffect } from "react";
 import { api } from "@/api/client";
 import { useAuthToken } from "@/hooks/useAuthToken";
 import { storage } from "@/utils/storage";
+import { getTokenUserId } from "@/utils/auth";
 import { session } from "@/utils/session";
 
 // FIXME: Increase this to a longer duration e.g. 30 seconds.
@@ -20,26 +21,48 @@ interface PlayUsageOptions {
 // Create a namespaced storage for play tracking
 const playStorage = storage.namespace("play-tracking");
 
+// The cooldown is per track (or stem) and per user (or anonymous session).
+// Note: the user ID is used rather than the token, so that the cooldown
+// survives logging in again, and tokens aren't written to storage.
+function getPlayKey(trackId: string, stemId: string | undefined, token: string | null) {
+  const resource = stemId ? `${trackId}_stem_${stemId}` : trackId;
+  const userId = getTokenUserId(token);
+  return userId
+    ? `${resource}_user_${userId}`
+    : `${resource}_anon_${session.getAnonId()}`;
+}
+
+function isWithinCooldown(value: string | null, now = Date.now()): boolean {
+  if (!value) return false;
+  const lastPlayTime = Number(value);
+  // A missing or corrupt timestamp doesn't block recording
+  if (!Number.isFinite(lastPlayTime)) return false;
+  return now - lastPlayTime < PLAY_COOLDOWN_MS;
+}
+
 // Helper function to check if we can record a play event
-const canRecordPlay = (trackId: string, token: string | null) => {
-  const key = token
-    ? `${trackId}_${token}`
-    : `${trackId}_anon_${session.getAnonId()}`;
-
-  const lastPlay = playStorage.get(key);
-  if (!lastPlay) return true;
-
-  const lastPlayTime = parseInt(lastPlay, 10);
-  return Date.now() - lastPlayTime >= PLAY_COOLDOWN_MS;
-};
+export const canRecordPlay = (
+  trackId: string,
+  stemId: string | undefined,
+  token: string | null
+) => !isWithinCooldown(playStorage.get(getPlayKey(trackId, stemId, token)));
 
 // Helper function to record last play time
-const recordLastPlayTime = (trackId: string, token: string | null) => {
-  const key = token
-    ? `${trackId}_${token}`
-    : `${trackId}_anon_${session.getAnonId()}`;
+export const recordLastPlayTime = (
+  trackId: string,
+  stemId: string | undefined,
+  token: string | null
+) => {
+  const now = Date.now();
 
-  playStorage.set(key, Date.now().toString());
+  // Remove expired entries, so that storage doesn't grow forever
+  for (const key of playStorage.keys()) {
+    if (!isWithinCooldown(playStorage.get(key), now)) {
+      playStorage.remove(key);
+    }
+  }
+
+  playStorage.set(getPlayKey(trackId, stemId, token), now.toString());
 };
 
 export function usePlayUsage({
@@ -48,15 +71,20 @@ export function usePlayUsage({
   isStreamable,
 }: PlayUsageOptions) {
   const playStartTimeRef = useRef<number | null>(null);
+  // Total time played, across pauses, for the current track/stem
   const playDurationRef = useRef<number>(0);
-  const playTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const playTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hasRecordedRef = useRef(false);
   const { token } = useAuthToken();
 
   // Record play event
   const recordPlayUsage = async (duration: number) => {
+    if (hasRecordedRef.current) return;
+    // Mark as recorded straight away, so that it can't be recorded twice
+    hasRecordedRef.current = true;
+
     // Check if we can record a play event
-    if (!canRecordPlay(trackId, token)) {
+    if (!canRecordPlay(trackId, stemId, token)) {
       console.log("Play event already recorded within the last hour");
       return;
     }
@@ -74,9 +102,24 @@ export function usePlayUsage({
       );
 
       // Record the play time after successful tracking
-      recordLastPlayTime(trackId, token);
+      recordLastPlayTime(trackId, stemId, token);
     } catch (error) {
       console.error("Failed to record play usage:", error);
+    }
+  };
+
+  const clearTimer = () => {
+    if (playTimerRef.current) {
+      clearTimeout(playTimerRef.current);
+      playTimerRef.current = null;
+    }
+  };
+
+  // Adds the time since playback (re)started to the total
+  const accumulatePlayTime = () => {
+    if (playStartTimeRef.current !== null) {
+      playDurationRef.current += (Date.now() - playStartTimeRef.current) / 1000;
+      playStartTimeRef.current = null;
     }
   };
 
@@ -84,68 +127,55 @@ export function usePlayUsage({
   const startMonitoring = () => {
     if (hasRecordedRef.current) return;
 
-    const now = Date.now();
-    playStartTimeRef.current = now;
-    playDurationRef.current = 0;
+    // Account for any time already played (e.g. resuming after a pause)
+    accumulatePlayTime();
+    clearTimer();
+    playStartTimeRef.current = Date.now();
 
-    // Clear any existing timer
-    if (playTimerRef.current) {
-      clearTimeout(playTimerRef.current);
-      playTimerRef.current = null;
-    }
-
-    // Set timer to check at exactly MIN_PLAY_DURATION seconds
+    // Set timer to check once the total play time reaches MIN_PLAY_DURATION
+    const remainingMs = Math.max(
+      0,
+      (MIN_PLAY_DURATION - playDurationRef.current) * 1000
+    );
     playTimerRef.current = setTimeout(() => {
-      if (playStartTimeRef.current && !hasRecordedRef.current) {
-        const duration = (Date.now() - playStartTimeRef.current) / 1000;
-        if (duration >= MIN_PLAY_DURATION) {
-          recordPlayUsage(duration);
-          hasRecordedRef.current = true;
-        }
+      accumulatePlayTime();
+      playStartTimeRef.current = Date.now();
+      if (playDurationRef.current >= MIN_PLAY_DURATION) {
+        recordPlayUsage(playDurationRef.current);
       }
-    }, MIN_PLAY_DURATION * 1000);
+    }, remainingMs);
   };
 
-  // Stop monitoring play duration
+  // Stop monitoring play duration (e.g. on pause)
   const stopMonitoring = () => {
-    if (playTimerRef.current) {
-      clearTimeout(playTimerRef.current);
-      playTimerRef.current = null;
-    }
-
-    // If we haven't recorded yet, update the duration
-    if (playStartTimeRef.current && !hasRecordedRef.current) {
-      playDurationRef.current = (Date.now() - playStartTimeRef.current) / 1000;
-    }
-    playStartTimeRef.current = null;
+    clearTimer();
+    accumulatePlayTime();
   };
 
   // Clean up function to handle final recording and timer cleanup
   const cleanup = () => {
+    // Update the total first, so that a play in progress is counted
+    stopMonitoring();
+
     // If we haven't recorded yet but have played more than minimum duration, record it
-    if (
-      !hasRecordedRef.current &&
-      playDurationRef.current >= MIN_PLAY_DURATION
-    ) {
+    if (playDurationRef.current >= MIN_PLAY_DURATION) {
       recordPlayUsage(playDurationRef.current);
     }
-    stopMonitoring();
   };
 
   // Reset monitoring when trackId or stemId changes
   useEffect(() => {
+    // Stop monitoring first, then reset, so that play time from the previous
+    // track isn't carried over to the new one
+    clearTimer();
+    playStartTimeRef.current = null;
     hasRecordedRef.current = false;
     playDurationRef.current = 0;
-    stopMonitoring();
   }, [trackId, stemId]);
 
   // Cleanup on unmount
   useEffect(() => {
-    return () => {
-      if (playTimerRef.current) {
-        clearTimeout(playTimerRef.current);
-      }
-    };
+    return clearTimer;
   }, []);
 
   return {

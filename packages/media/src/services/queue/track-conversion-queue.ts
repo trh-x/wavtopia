@@ -14,6 +14,8 @@ import {
   prisma,
   setupQueueMonitoring,
   standardJobOptions,
+  calculateTotalQuotaSeconds,
+  quotaSecondsFor,
 } from "./common";
 
 interface TrackConversionJob {
@@ -147,44 +149,50 @@ async function processFullTrack(
   };
 }
 
-async function trackConversionProcessor(job: Job<TrackConversionJob>) {
+export async function trackConversionProcessor(job: Job<TrackConversionJob>) {
   console.log(
     `Processing conversion job ${job.id} for track: ${job.data.trackId}`
   );
 
+  const { trackId } = job.data;
+
+  // First check if track exists
+  const track = await prisma.track.findUnique({
+    where: { id: trackId },
+  });
+
+  if (!track) {
+    throw new Error(`Track not found: ${trackId}`);
+  }
+
+  if (!track.originalUrl) {
+    throw new Error(`Track ${trackId} has no original file URL`);
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: track.userId },
+  });
+
+  if (!user) {
+    throw new Error(`User not found: ${track.userId}`);
+  }
+
+  // Note: the local upload files are only deleted once the track has been
+  // updated, so that the job can be retried if any step fails.
+  const localFiles = [track.originalUrl, track.coverArt].filter(
+    (url): url is string => !!url
+  );
+  const uploadedFiles: (string | undefined)[] = [];
+
   try {
-    const { trackId } = job.data;
-
-    // First check if track exists
-    const track = await prisma.track.findUnique({
-      where: { id: trackId },
-    });
-
-    if (!track) {
-      throw new Error(`Track not found: ${trackId}`);
-    }
-
-    if (!track.originalUrl) {
-      throw new Error(`Track ${trackId} has no original file URL`);
-    }
-
-    const user = await prisma.user.findUnique({
-      where: { id: track.userId },
-    });
-
-    if (!user) {
-      throw new Error(`User not found: ${track.userId}`);
-    }
-
     const originalFile = await getLocalFile(track.originalUrl);
     // TODO: Retain the original file name from the point of upload
     const originalName = track.title.replace(/[^a-zA-Z0-9._-]/g, "_");
-    // const originalName = track.originalUrl.replace(/\.[^/.]+$/, "");
 
     // Upload original file
     console.log("Uploading original file...");
     const originalUrl = await uploadFile(originalFile, "originals/");
-    await deleteLocalFile(track.originalUrl);
+    uploadedFiles.push(originalUrl);
     console.log("Original file uploaded:", originalUrl);
 
     // Upload cover art if provided
@@ -193,7 +201,7 @@ async function trackConversionProcessor(job: Job<TrackConversionJob>) {
       const coverArtFile = await getLocalFile(track.coverArt);
       console.log("Uploading cover art...");
       coverArtUrl = await uploadFile(coverArtFile, "covers/");
-      await deleteLocalFile(track.coverArt);
+      uploadedFiles.push(coverArtUrl);
       console.log("Cover art uploaded:", coverArtUrl);
     }
 
@@ -210,6 +218,7 @@ async function trackConversionProcessor(job: Job<TrackConversionJob>) {
         },
       });
 
+      await deleteLocalFiles(localFiles);
       return;
     }
 
@@ -227,77 +236,91 @@ async function trackConversionProcessor(job: Job<TrackConversionJob>) {
       waveformData,
       duration,
     } = await processFullTrack(fullTrackWavBuffer, originalName);
+    uploadedFiles.push(fullTrackMp3Url);
 
     // Convert and upload stem files
     console.log("Processing stems...");
     const stemUploads = await Promise.all(
-      stems.map((stem, index) =>
-        processStem(stem, originalName, index, stems.length)
-      )
+      stems.map(async (stem, index) => {
+        const upload = await processStem(stem, originalName, index, stems.length);
+        uploadedFiles.push(upload.mp3Url);
+        return upload;
+      })
     );
 
-    const totalQuotaSeconds =
-      stemUploads.reduce((acc, stem) => acc + stem.duration, 0) + duration;
+    const totalQuotaSeconds = calculateTotalQuotaSeconds(
+      duration,
+      stemUploads.map((stem) => stem.duration)
+    );
 
     // Update database record
     console.log("Updating database record...");
-    try {
-      // Update track and update storage usage in a transaction
-      await prisma.$transaction(async (tx) => {
-        const trk = await prisma.track.update({
-          where: { id: trackId },
-          data: {
-            originalUrl,
-            fullTrackMp3Url,
-            waveformData,
-            duration,
-            coverArt: coverArtUrl,
-            mp3SizeBytes,
-            totalQuotaSeconds,
-            stems: {
-              create: stemUploads,
-            },
+    // Update track and update storage usage in a transaction
+    await prisma.$transaction(async (tx) => {
+      const trk = await tx.track.update({
+        where: { id: trackId },
+        data: {
+          originalUrl,
+          fullTrackMp3Url,
+          waveformData,
+          duration,
+          coverArt: coverArtUrl,
+          mp3SizeBytes,
+          totalQuotaSeconds,
+          fullTrackQuotaSeconds: quotaSecondsFor(duration),
+          stems: {
+            create: stemUploads.map((stem) => ({
+              ...stem,
+              quotaSeconds: quotaSecondsFor(stem.duration),
+            })),
           },
-        });
-
-        console.log("Track updated successfully:", trk.id);
-
-        // Update storage usage and get quota warning
-        const { notification } = await updateUserStorage(
-          {
-            secondsChange: totalQuotaSeconds,
-            userId: trk.userId,
-          },
-          tx
-        );
-
-        if (notification) {
-          console.warn(
-            `User ${trk.userId} has exceeded their storage quota. Quota warning: ${notification.message}`
-          );
-        }
+        },
       });
-    } catch (dbError) {
-      console.error("Database error during track creation:", dbError);
 
-      // Clean up uploaded files if database operation fails
-      await cleanupUploadedFiles([
-        originalUrl,
-        fullTrackMp3Url,
-        coverArtUrl,
-        ...stemUploads.map((stem) => stem.mp3Url),
-      ]);
+      console.log("Track updated successfully:", trk.id);
 
-      if (isDiskSpaceError(dbError)) {
-        console.error("Insufficient storage space.");
+      // Update storage usage and get quota warning
+      const { notification } = await updateUserStorage(
+        {
+          secondsChange: totalQuotaSeconds,
+          userId: trk.userId,
+        },
+        tx
+      );
+
+      if (notification) {
+        console.warn(
+          `User ${trk.userId} has exceeded their storage quota. Quota warning: ${notification.message}`
+        );
       }
-      throw dbError;
-    }
+    });
+
+    // The track now references the uploaded files
+    await deleteLocalFiles(localFiles);
   } catch (error) {
     console.error(`Error processing job ${job.id}:`, error);
+
+    // Remove anything uploaded by this attempt. The local files are kept so
+    // that the job can be retried.
+    await cleanupUploadedFiles(uploadedFiles);
+
+    if (isDiskSpaceError(error)) {
+      console.error("Insufficient storage space.");
+    }
     throw error;
   }
 }
+
+async function deleteLocalFiles(urls: string[]): Promise<void> {
+  for (const url of urls) {
+    try {
+      await deleteLocalFile(url);
+    } catch (error) {
+      console.error(`Failed to delete local file ${url}:`, error);
+    }
+  }
+}
+
 
 // Process track conversion jobs
 export const worker = new Worker<TrackConversionJob>(

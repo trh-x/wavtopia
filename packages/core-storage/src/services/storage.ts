@@ -128,11 +128,11 @@ export class StorageService {
       // Add response header to prompt browser to download the file
       const reqParams = {
         ...(isAttachment && {
-          "response-content-disposition": `attachment; filename="${fileName
-            .split("/")
-            .pop()}"`,
+          "response-content-disposition": buildAttachmentContentDisposition(
+            fileName.split("/").pop() ?? fileName
+          ),
         }),
-        ...(cacheExpiryInSeconds && {
+        ...(cacheExpiryInSeconds !== undefined && {
           "response-cache-control": `public, max-age=${cacheExpiryInSeconds}`,
         }),
       };
@@ -164,4 +164,20 @@ export class StorageService {
       throw error;
     }
   }
+}
+
+/**
+ * Builds a Content-Disposition attachment header value that is safe for any
+ * filename: an ASCII fallback with quotes/backslashes/control characters
+ * replaced, plus an RFC 5987 encoded filename* for the exact name.
+ */
+export function buildAttachmentContentDisposition(filename: string): string {
+  const asciiFallback = filename
+    .replace(/[^\x20-\x7e]/g, "_")
+    .replace(/["\\]/g, "_");
+  const encoded = encodeURIComponent(filename).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
 }

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { api } from "../../api/client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, ApiError } from "../../api/client";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { useTrack } from "@/pages/TrackDetails/contexts/TrackContext";
@@ -12,20 +12,26 @@ interface TrackSharingControlsProps {
 export function TrackSharingControls({ token }: TrackSharingControlsProps) {
   const { track } = useTrack();
   const [userEmail, setUserEmail] = useState("");
+  const [shareError, setShareError] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
-  const { data: users } = useQuery({
-    queryKey: ["users"],
-    queryFn: () => api.users.list(token),
-  });
-
   const shareTrackMutation = useMutation({
-    mutationFn: async (userIds: string[]) => {
-      return api.track.share(track.id, userIds, token);
+    mutationFn: async (email: string) => {
+      // Look up the user by email, rather than listing every user
+      const user = await api.users.lookupByEmail(email, token);
+      return api.track.share(track.id, [user.id], token);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["track", track.id] });
       setUserEmail("");
+      setShareError(null);
+    },
+    onError: (error) => {
+      setShareError(
+        error instanceof ApiError && error.status === 404
+          ? "No user found with that email address"
+          : "Failed to share the track"
+      );
     },
   });
 
@@ -38,10 +44,10 @@ export function TrackSharingControls({ token }: TrackSharingControlsProps) {
     },
   });
 
-  const handleShare = async () => {
-    const userToShare = users?.find((u) => u.email === userEmail);
-    if (userToShare) {
-      await shareTrackMutation.mutateAsync([userToShare.id]);
+  const handleShare = () => {
+    const email = userEmail.trim();
+    if (email) {
+      shareTrackMutation.mutate(email);
     }
   };
 
@@ -61,10 +67,19 @@ export function TrackSharingControls({ token }: TrackSharingControlsProps) {
           onChange={(e) => setUserEmail(e.target.value)}
           className="flex-1"
         />
-        <Button onClick={handleShare} disabled={!userEmail}>
+        <Button
+          onClick={handleShare}
+          disabled={!userEmail.trim() || shareTrackMutation.isPending}
+        >
           Share
         </Button>
       </div>
+
+      {shareError && (
+        <p role="alert" className="text-sm text-red-600">
+          {shareError}
+        </p>
+      )}
 
       {track.sharedWith && track.sharedWith.length > 0 && (
         <div className="mt-4">

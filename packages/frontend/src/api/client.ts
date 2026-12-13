@@ -11,14 +11,15 @@ import {
   Notification,
   TrackStatus,
 } from "@wavtopia/core-storage";
-import { useNotificationStore } from "@/components/NotificationBell";
 import { useToastsStore } from "@/hooks/useToasts";
+import { auth } from "@/utils/auth";
 import type { DeletedTrack } from "@/pages/Admin/DeletedTracks";
 
 // TODO: This should come from core-storage:
 export const NotificationType = {
   EARLY_ACCESS_REQUEST: "EARLY_ACCESS_REQUEST",
   STORAGE_QUOTA_WARNING: "STORAGE_QUOTA_WARNING",
+  STORAGE_CHARGE_TRANSFERRED: "STORAGE_CHARGE_TRANSFERRED",
 };
 
 const API_URL = "/api";
@@ -35,6 +36,62 @@ interface TrackUsageInput {
   playbackSource?: PlaybackSource;
   format?: AudioFormat;
   duration?: number;
+}
+
+/**
+ * An error response from the API. `status` is the HTTP status code.
+ */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    public status: number,
+    public body?: unknown
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+type Listener<T> = (value: T) => void;
+
+function createEvent<T>() {
+  const listeners = new Set<Listener<T>>();
+  return {
+    subscribe: (listener: Listener<T>) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    emit: (value: T) => listeners.forEach((listener) => listener(value)),
+  };
+}
+
+const notificationEvent = createEvent<Notification>();
+const unauthorizedEvent = createEvent<void>();
+
+/**
+ * Events from API responses, so that other modules (e.g. the auth context and
+ * notification store) can react to them without the API client depending on
+ * them.
+ */
+export const apiEvents = {
+  /** A response included a new notification */
+  onNotification: notificationEvent.subscribe,
+  /** A request with a token was rejected as unauthorized (e.g. it expired) */
+  onUnauthorized: unauthorizedEvent.subscribe,
+};
+
+async function readJson(response: Response): Promise<unknown> {
+  // 204 No Content, or an empty body
+  if (response.status === 204) return undefined;
+  const text = await response.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 export const apiRequest = async <T = any>(
@@ -61,7 +118,8 @@ export const apiRequest = async <T = any>(
 
   const url = new URL(`${API_URL}${endpoint}`, window.location.origin);
   if (searchParams) {
-    url.search = searchParams.toString();
+    // Merge with (rather than replace) any query in the endpoint
+    searchParams.forEach((value, key) => url.searchParams.append(key, value));
   }
 
   const response = await fetch(url.toString(), {
@@ -70,34 +128,45 @@ export const apiRequest = async <T = any>(
   });
 
   if (!response.ok) {
-    let errorMessage: string | undefined;
-    try {
-      errorMessage = (await response.json())?.message;
-    } catch (error) {
-      console.error("Error parsing JSON response:", error);
+    const body = await readJson(response);
+    const errorMessage =
+      body && typeof body === "object"
+        ? (body as { message?: unknown; error?: unknown }).message ??
+          (body as { error?: unknown }).error
+        : undefined;
+
+    if (response.status === 401 && token) {
+      // The token is no longer valid (e.g. it has expired)
+      auth.removeToken();
+      unauthorizedEvent.emit();
     }
-    throw new Error(
-      `API request failed: ${errorMessage || response.statusText}`
+
+    throw new ApiError(
+      `API request failed: ${
+        typeof errorMessage === "string" && errorMessage
+          ? errorMessage
+          : response.statusText || `HTTP ${response.status}`
+      }`,
+      response.status,
+      body
     );
   }
 
-  const data = await response.json();
+  const data = (await readJson(response)) as T;
 
   // If a request returns a notification, show it as a toast and increment the unread count.
-  // TODO: Fix the edge case where the unread count is refreshed between the notification being
-  // created and received, which could result in the latest count being added to incorrectly.
-  if (data.notification && !noToast) {
+  const notification = (data as { notification?: Notification } | undefined)
+    ?.notification;
+  if (notification && !noToast) {
     useToastsStore.getState().toasts.addToast({
-      title: data.notification.title,
-      message: data.notification.message,
+      title: notification.title,
+      message: notification.message,
       type:
-        data.notification.type === NotificationType.STORAGE_QUOTA_WARNING
+        notification.type === NotificationType.STORAGE_QUOTA_WARNING
           ? "warning"
           : "info",
     });
-    useNotificationStore
-      .getState()
-      .setUnreadCount(useNotificationStore.getState().unreadCount + 1);
+    notificationEvent.emit(notification);
   }
 
   return data;
@@ -336,7 +405,7 @@ export const api = {
             id: string;
             username: string;
           };
-        };
+        } | null; // null when the original is private, unshared or deleted
         forks: Array<{
           id: string;
           title: string;
@@ -507,8 +576,15 @@ export const api = {
   },
 
   users: {
-    list: async (token: string) => {
-      return apiRequest("/auth/users", { token }) as Promise<User[]>;
+    /**
+     * Find a user by their email address. Only their public profile (id and
+     * username) is returned.
+     */
+    lookupByEmail: async (email: string, token: string) => {
+      return apiRequest("/auth/users/lookup", {
+        token,
+        searchParams: new URLSearchParams({ email }),
+      }) as Promise<Pick<User, "id" | "username">>;
     },
   },
 

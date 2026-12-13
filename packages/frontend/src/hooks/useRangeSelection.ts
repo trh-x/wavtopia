@@ -19,32 +19,33 @@ export function useRangeSelection<T>({
     (e: React.MouseEvent, itemId: string) => {
       e.stopPropagation();
 
-      if (e.shiftKey && lastSelectedId.current) {
-        // Find the indices of the last selected item and current item
-        const lastIndex = items.findIndex(
-          (item) => getItemId(item) === lastSelectedId.current
-        );
-        const currentIndex = items.findIndex(
-          (item) => getItemId(item) === itemId
-        );
+      // Find the indices of the last selected item (the anchor) and the
+      // current item. The anchor may no longer be in the list (e.g. after it
+      // was deleted or filtered out), in which case this is a single click.
+      const lastIndex =
+        e.shiftKey && lastSelectedId.current
+          ? items.findIndex((item) => getItemId(item) === lastSelectedId.current)
+          : -1;
+      const currentIndex = items.findIndex(
+        (item) => getItemId(item) === itemId
+      );
 
-        if (lastIndex !== -1 && currentIndex !== -1) {
-          // Determine the range to select
-          const start = Math.min(lastIndex, currentIndex);
-          const end = Math.max(lastIndex, currentIndex);
+      if (lastIndex !== -1 && currentIndex !== -1) {
+        // Determine the range to select
+        const start = Math.min(lastIndex, currentIndex);
+        const end = Math.max(lastIndex, currentIndex);
 
-          // Get the selection state from the clicked item
-          const shouldSelect = !selectedItems.has(itemId);
+        // Get the selection state from the clicked item
+        const shouldSelect = !selectedItems.has(itemId);
 
-          // Process each item in the range
-          for (let i = start; i <= end; i++) {
-            const currentItemId = getItemId(items[i]);
-            const isCurrentlySelected = selectedItems.has(currentItemId);
+        // Process each item in the range
+        for (let i = start; i <= end; i++) {
+          const currentItemId = getItemId(items[i]);
+          const isCurrentlySelected = selectedItems.has(currentItemId);
 
-            // Only toggle if the current state doesn't match the desired state
-            if (shouldSelect !== isCurrentlySelected) {
-              onItemSelect(currentItemId);
-            }
+          // Only toggle if the current state doesn't match the desired state
+          if (shouldSelect !== isCurrentlySelected) {
+            onItemSelect(currentItemId);
           }
         }
       } else {

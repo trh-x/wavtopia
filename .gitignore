@@ -43,3 +43,6 @@ coverage
 *.it
 *.mod
 uploads/ 
+
+# Test coverage
+coverage

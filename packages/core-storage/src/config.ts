@@ -1,15 +1,20 @@
 import { z } from "zod";
 
+/**
+ * Parses boolean env values: "true", "1", "yes" and "on" (case-insensitive)
+ * are true; anything else is false.
+ */
+export const envBoolean = z.preprocess((val: unknown) => {
+  if (typeof val === "string") {
+    return ["true", "1", "yes", "on"].includes(val.trim().toLowerCase());
+  }
+  return val;
+}, z.boolean());
+
 export const StorageConfigSchema = z.object({
   endpoint: z.string().default("localhost"),
   port: z.coerce.number().default(9000),
-  // TODO: Improve this boolean parsing
-  useSSL: z
-    .preprocess((val: unknown) => {
-      if (typeof val === "string") return val === "true";
-      return val;
-    }, z.boolean())
-    .default(false),
+  useSSL: envBoolean.default(false),
   accessKey: z.string().default("wavtopia"),
   secretKey: z.string().default("wavtopia123"),
   bucket: z.string().default("wavtopia"),
@@ -20,12 +25,7 @@ export const DatabaseConfigSchema = z.object({
     .string()
     .url()
     .default("postgresql://wavtopia:wavtopia@localhost:5432/wavtopia"),
-  debug: z
-    .preprocess((val: unknown) => {
-      if (typeof val === "string") return val === "true";
-      return val;
-    }, z.boolean())
-    .default(false),
+  debug: envBoolean.default(false),
 });
 
 export const RedisConfigSchema = z.object({

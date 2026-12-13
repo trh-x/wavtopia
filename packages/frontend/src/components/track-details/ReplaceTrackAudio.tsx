@@ -33,6 +33,7 @@ export function ReplaceTrackAudio({ track }: ReplaceTrackAudioProps) {
   // Track audio processing polling
   useTrackAudioProcessingPolling({
     trackId: track.id,
+    track,
     isProcessing: isAudioProcessing,
     onProcessingComplete: () => {
       setIsAudioProcessing(false);

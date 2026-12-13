@@ -2,13 +2,88 @@ import { Router, Request, Response } from "express";
 import { AppError } from "../../middleware/errorHandler";
 import { getObject, getFileUrl } from "../../services/storage";
 import { prisma } from "../../lib/prisma";
-import { config } from "../../config";
+import { mediaServiceFetch } from "../../lib/mediaService";
 import { authenticateTrackAccess } from "./middleware";
-import { AudioFormat, TrackEventType } from "@wavtopia/core-storage";
+import {
+  AudioFormat,
+  TrackEventType,
+  buildAttachmentContentDisposition,
+} from "@wavtopia/core-storage";
+import { z } from "zod";
+import internal from "stream";
+
+/**
+ * Pipes a storage stream to the response, making sure a stream error ends the
+ * response (rather than leaving it hanging or crashing the process).
+ */
+function pipeToResponse(
+  fileStream: internal.Readable,
+  res: Response,
+  next: (err?: unknown) => void
+) {
+  fileStream.on("error", (error) => {
+    console.error("Error streaming file:", error);
+    if (res.headersSent) {
+      res.destroy(error);
+    } else {
+      next(new AppError(502, "Failed to read file from storage"));
+    }
+  });
+  fileStream.pipe(res);
+}
+
+/**
+ * Calls the media service and relays its JSON response and status code.
+ */
+async function relayMediaServiceResponse(
+  res: Response,
+  path: string,
+  init?: RequestInit
+) {
+  let response: globalThis.Response;
+  try {
+    response = await mediaServiceFetch(path, init);
+  } catch (error) {
+    console.error("Error calling media service:", error);
+    throw new AppError(502, "Media service unavailable");
+  }
+
+  // The media service only refuses the backend itself (e.g. a wrong service
+  // token). Relaying that 401/403 would make the client think its own login
+  // had been rejected, and log the user out.
+  if (response.status === 401 || response.status === 403) {
+    console.error(
+      "Media service refused the backend's request:",
+      response.status,
+      await response.text().catch(() => "")
+    );
+    throw new AppError(502, "Media service unavailable");
+  }
+
+  const data = await response.json().catch(() => undefined);
+  if (data === undefined) {
+    throw new AppError(502, "Invalid response from media service");
+  }
+  res.status(response.status).json(data);
+}
+
+const conversionFormatSchema = z.enum(["wav", "flac"]);
+
+const convertAudioSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("full"), format: conversionFormatSchema }),
+  z.object({
+    type: z.literal("stem"),
+    stemId: z.string().uuid(),
+    format: conversionFormatSchema,
+  }),
+]);
 
 // TODO: Extend Request type to include user property
 
 const router = Router();
+
+export const COVER_ART_CSP =
+  "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
 
 // Get cover art file (before auth middleware)
 router.get(
@@ -36,6 +111,11 @@ router.get(
       // Stream the file directly from MinIO
       const fileStream = await getObject(track.coverArt);
       res.setHeader("Content-Type", contentType);
+      // Cover art is served from the app's origin. If an image (in particular
+      // an SVG uploaded before SVGs were refused) is opened directly, the
+      // sandbox stops any script in it from running with the app's origin.
+      res.setHeader("Content-Security-Policy", COVER_ART_CSP);
+      res.setHeader("X-Content-Type-Options", "nosniff");
       // Set cache control headers
       // Cache expiry set to 2 minutes, for testing. TODO: Increase expiry time
       res.setHeader("Cache-Control", "public, max-age=120");
@@ -43,7 +123,7 @@ router.get(
         "Expires",
         new Date(Date.now() + 2 * 60 * 1000).toUTCString()
       );
-      fileStream.pipe(res);
+      pipeToResponse(fileStream, res, next);
     } catch (error) {
       next(error);
     }
@@ -157,17 +237,23 @@ router.get(
       const track = (req as any).track; // TODO: Fix this `any`
       const format = req.params.format.toLowerCase();
 
-      let filePath: string;
-      if (format === "mp3") {
-        filePath = track.fullTrackMp3Url;
-      } else if (format === "wav") {
-        filePath = track.fullTrackWavUrl;
-        await updateLastRequestedAt("full", track.id, "wav");
-      } else if (format === "flac") {
-        filePath = track.fullTrackFlacUrl;
-        await updateLastRequestedAt("full", track.id, "flac");
-      } else {
+      const fullTrackUrls: Record<string, string | null | undefined> = {
+        mp3: track.fullTrackMp3Url,
+        wav: track.fullTrackWavUrl,
+        flac: track.fullTrackFlacUrl,
+      };
+
+      if (!Object.prototype.hasOwnProperty.call(fullTrackUrls, format)) {
         throw new AppError(400, "Invalid format");
+      }
+
+      const filePath = fullTrackUrls[format];
+      if (!filePath) {
+        throw new AppError(404, `${format.toUpperCase()} file not found`);
+      }
+
+      if (format === "wav" || format === "flac") {
+        await updateLastRequestedAt("full", track.id, format);
       }
 
       const isAttachment = req.query.hasOwnProperty("attachment");
@@ -216,6 +302,10 @@ router.get(
     try {
       const track = (req as any).track; // TODO: Fix this `any`
 
+      if (!track.originalUrl) {
+        throw new AppError(404, "Original file not found");
+      }
+
       // Stream the file directly from MinIO
       const fileStream = await getObject(track.originalUrl);
 
@@ -234,19 +324,21 @@ router.get(
       }
 
       // Set appropriate content type for tracker files
+      const extension = track.originalFormat.toLowerCase();
       const mimeTypes: { [key: string]: string } = {
         xm: "audio/x-xm",
         it: "audio/x-it",
+        s3m: "audio/x-s3m",
         mod: "audio/x-mod",
+        wav: "audio/wav",
+        flac: "audio/flac",
       };
-      const contentType =
-        mimeTypes[track.originalFormat.toLowerCase()] ||
-        "application/octet-stream";
+      const contentType = mimeTypes[extension] || "application/octet-stream";
 
       res.setHeader("Content-Type", contentType);
       res.setHeader(
         "Content-Disposition",
-        `attachment; filename="${track.title}.${track.originalFormat}"`
+        buildAttachmentContentDisposition(`${track.title}.${extension}`)
       );
       // Set cache control headers
       // Cache expiry set to 2 minutes, for testing. TODO: Increase expiry time
@@ -255,7 +347,7 @@ router.get(
         "Expires",
         new Date(Date.now() + 2 * 60 * 1000).toUTCString()
       );
-      fileStream.pipe(res);
+      pipeToResponse(fileStream, res, next);
     } catch (error) {
       next(error);
     }
@@ -268,15 +360,21 @@ router.post(
   authenticateTrackAccess,
   async (req: Request, res: Response, next) => {
     try {
-      const { type, stemId, format } = req.body;
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
+      const body = convertAudioSchema.parse(req.body);
+      // A stem conversion may only be requested for a stem of this track
+      if (body.type === "stem") {
+        const stem = await prisma.stem.findUnique({
+          where: { id: body.stemId, trackId: req.params.id },
+          select: { id: true },
+        });
+        if (!stem) {
+          throw new AppError(404, "Stem not found");
+        }
       }
 
-      const response = await fetch(
-        mediaServiceUrl + "/api/media/convert-audio",
+      await relayMediaServiceResponse(
+        res,
+        "/api/media/convert-audio",
         {
           method: "POST",
           headers: {
@@ -284,15 +382,10 @@ router.post(
           },
           body: JSON.stringify({
             trackId: req.params.id,
-            type,
-            stemId,
-            format,
+            ...body,
           }),
         }
       );
-
-      const data = await response.json();
-      res.json(data);
     } catch (error) {
       next(error);
     }
@@ -305,18 +398,14 @@ router.get(
   authenticateTrackAccess,
   async (req, res, next) => {
     try {
-      const { format } = req.query;
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
-      }
-
-      const response = await fetch(
-        `${mediaServiceUrl}/api/media/audio-conversion-status/${req.params.id}?format=${format}`
+      const format = conversionFormatSchema.parse(req.query.format);
+      const params = new URLSearchParams({ format });
+      await relayMediaServiceResponse(
+        res,
+        `/api/media/audio-conversion-status/${encodeURIComponent(
+          req.params.id
+        )}?${params}`
       );
-      const data = await response.json();
-      res.json(data);
     } catch (error) {
       next(error);
     }
@@ -329,17 +418,25 @@ router.get(
   authenticateTrackAccess,
   async (req: Request, res: Response, next) => {
     try {
-      const mediaServiceUrl = config.services.mediaServiceUrl;
-
-      if (!mediaServiceUrl) {
-        throw new AppError(500, "Media service URL not configured");
+      // Only allow status requests for stems of this track
+      const stem = await prisma.stem.findUnique({
+        where: { id: req.params.stemId, trackId: req.params.id },
+        select: { id: true },
+      });
+      if (!stem) {
+        throw new AppError(404, "Stem not found");
       }
 
-      const response = await fetch(
-        `${mediaServiceUrl}/api/media/stem/${req.params.stemId}/audio-conversion-status`
+      // The format must be passed on, otherwise the status of the wrong
+      // format would be returned
+      const format = conversionFormatSchema.parse(req.query.format);
+      const params = new URLSearchParams({ format });
+      await relayMediaServiceResponse(
+        res,
+        `/api/media/stem/${encodeURIComponent(
+          stem.id
+        )}/audio-conversion-status?${params}`
       );
-      const data = await response.json();
-      res.json(data);
     } catch (error) {
       next(error);
     }

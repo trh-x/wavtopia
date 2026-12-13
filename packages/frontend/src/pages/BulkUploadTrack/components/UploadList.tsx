@@ -3,21 +3,19 @@ import { FileMatch, DraggedCoverArt } from "../utils/types";
 
 function getTrackItemStyles({
   isUploaded,
-  index,
-  currentUploadIndex,
+  currentUploadPath,
   draggedCoverArt,
   trackPath,
 }: {
   isUploaded: boolean;
-  index: number;
-  currentUploadIndex: number;
+  currentUploadPath: string | undefined;
   draggedCoverArt: DraggedCoverArt | null;
   trackPath: string;
 }): string {
-  if (isUploaded || index < currentUploadIndex) {
+  if (isUploaded) {
     return "border-green-200 bg-green-50";
   }
-  if (index === currentUploadIndex) {
+  if (trackPath === currentUploadPath) {
     return "border-blue-200 bg-blue-50";
   }
   if (
@@ -32,8 +30,7 @@ function getTrackItemStyles({
 
 interface TrackListItemProps {
   match: FileMatch;
-  index: number;
-  currentUploadIndex: number;
+  currentUploadPath: string | undefined;
   draggedCoverArt: DraggedCoverArt | null;
   onRemoveTrack: (path: string) => void;
   onUnmatchCoverArt: (path: string) => void;
@@ -44,8 +41,7 @@ interface TrackListItemProps {
 
 function UploadListItem({
   match,
-  index,
-  currentUploadIndex,
+  currentUploadPath,
   draggedCoverArt,
   onRemoveTrack,
   onUnmatchCoverArt,
@@ -74,8 +70,7 @@ function UploadListItem({
         "flex items-center space-x-4 p-3 rounded-lg border",
         getTrackItemStyles({
           isUploaded: match.uploaded ?? false,
-          index,
-          currentUploadIndex,
+          currentUploadPath,
           draggedCoverArt,
           trackPath: match.path,
         })
@@ -179,7 +174,8 @@ function UploadListItem({
 
 interface UploadListProps {
   matches: FileMatch[];
-  currentUploadIndex: number;
+  // Path of the track currently being uploaded, if any
+  currentUploadPath: string | undefined;
   draggedCoverArt: DraggedCoverArt | null;
   onRemoveTrack: (path: string) => void;
   onUnmatchCoverArt: (path: string) => void;
@@ -190,7 +186,7 @@ interface UploadListProps {
 
 export function UploadList({
   matches,
-  currentUploadIndex,
+  currentUploadPath,
   draggedCoverArt,
   onRemoveTrack,
   onUnmatchCoverArt,
@@ -206,12 +202,11 @@ export function UploadList({
         Found {matches.length} tracks:
       </h2>
       <ul className="space-y-4">
-        {matches.map((match, i) => (
+        {matches.map((match) => (
           <UploadListItem
             key={match.path}
             match={match}
-            index={i}
-            currentUploadIndex={currentUploadIndex}
+            currentUploadPath={currentUploadPath}
             draggedCoverArt={draggedCoverArt}
             onRemoveTrack={onRemoveTrack}
             onUnmatchCoverArt={onUnmatchCoverArt}

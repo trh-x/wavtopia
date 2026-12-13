@@ -168,6 +168,10 @@ model Track {
   coverArtSizeBytes     Int?   @map("cover_art_size_bytes")
   // totalQuotaSeconds is the sum of the track duration and the duration of all stems.
   totalQuotaSeconds     Int?   @map("total_quota_seconds") 
+  // The part of totalQuotaSeconds charged for the full track audio (as opposed
+  // to the stems). 0 for a fork's full track until it is regenerated or
+  // replaced, since a fork shares its upstream track's audio.
+  fullTrackQuotaSeconds Int    @default(0) @map("full_track_quota_seconds")
   // totalStemsDuration will be calculated dynamically or stored if needed for performance
 
   // Musical Information
@@ -296,6 +300,10 @@ model Stem {
   flacUrl               String?                    @map("flac_url")
   waveformData          Float[]                    @map("waveform_data")
   duration              Float?                     @map("duration") // Duration in seconds
+  // The quota charged to the track's owner for this stem's audio. 0 for a
+  // stem copied from the upstream track of a fork, which the forking user
+  // wasn't charged for.
+  quotaSeconds          Int                        @default(0) @map("quota_seconds")
   trackId               String                     @map("track_id")
   track                 Track                      @relation(fields: [trackId], references: [id])
   wavConversionStatus   AudioFileConversionStatus  @default(NOT_STARTED) @map("wav_conversion_status")
@@ -393,6 +401,9 @@ enum RequestStatus {
 enum NotificationType {
   EARLY_ACCESS_REQUEST
   STORAGE_QUOTA_WARNING
+  // A fork now pays for audio it shares with another track, which stopped
+  // using (and paying for) it
+  STORAGE_CHARGE_TRANSFERRED
   // Add more types as needed:
   // TRACK_SHARED
   // COMMENT_ADDED

@@ -40,11 +40,28 @@ export interface PaginationParams {
     cursor?: string;
     limit?: number;
 }
+export type CursorSortValue = string | number | Date | null;
 export interface SortedCursor {
-    sortValue: string | number | Date;
+    sortValue: CursorSortValue;
     createdAt: Date;
 }
-export declare function encodeCursor(sortValue: Date | string | number, id: string, createdAt: Date): string;
+export declare class InvalidCursorError extends Error {
+    constructor(message?: string);
+}
+/**
+ * Encodes a pagination cursor as base64 JSON. JSON (rather than a delimited
+ * string) is used so that arbitrary string sort values, e.g. titles containing
+ * ":" or "_", round-trip safely.
+ *
+ * The id is part of the cursor and is used as the final tiebreaker so that
+ * pagination is stable when (sortValue, createdAt) are not unique.
+ */
+export declare function encodeCursor(sortValue: CursorSortValue, id: string, createdAt: Date): string;
+/**
+ * Decodes a cursor produced by encodeCursor. Throws InvalidCursorError if the
+ * cursor is malformed. Cursors in the legacy delimited format are still
+ * accepted.
+ */
 export declare function decodeCursor(cursor: string): SortedCursor & {
     id: string;
 };

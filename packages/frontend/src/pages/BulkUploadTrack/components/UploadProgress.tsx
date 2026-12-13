@@ -2,7 +2,10 @@ import { FormButton } from "@/components/ui/forms";
 
 interface UploadProgressProps {
   matches: { uploaded?: boolean }[];
+  // Index of the track being uploaded within the current batch
   currentUploadIndex: number;
+  // Number of tracks in the current batch
+  uploadTotal: number;
   isUploadInProgress: boolean;
   isUploadComplete: boolean;
   error?: string;
@@ -13,6 +16,7 @@ interface UploadProgressProps {
 export function UploadProgress({
   matches,
   currentUploadIndex,
+  uploadTotal,
   isUploadInProgress,
   isUploadComplete,
   error,
@@ -21,9 +25,9 @@ export function UploadProgress({
 }: UploadProgressProps) {
   const pendingUploads = matches.filter((m) => !m.uploaded);
   const progress =
-    pendingUploads.length === 0
-      ? 100
-      : (currentUploadIndex / pendingUploads.length) * 100;
+    uploadTotal > 0
+      ? (Math.max(0, currentUploadIndex) / uploadTotal) * 100
+      : 100;
 
   return (
     <div className="flex flex-col space-y-2">
@@ -74,7 +78,7 @@ export function UploadProgress({
           }
         >
           {isUploadInProgress
-            ? `Uploading (${currentUploadIndex + 1}/${pendingUploads.length})`
+            ? `Uploading (${currentUploadIndex + 1}/${uploadTotal})`
             : pendingUploads.length > 0
             ? matches.some((m) => m.uploaded)
               ? `Upload ${pendingUploads.length} Remaining Tracks`

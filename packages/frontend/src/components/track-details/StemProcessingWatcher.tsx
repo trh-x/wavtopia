@@ -40,6 +40,14 @@ export function StemProcessingWatcher({
       // Call the parent callback
       onProcessingComplete();
     },
+    onProcessingTimeout: () => {
+      addToast({
+        type: "error",
+        title: "Stem Processing",
+        message: `We couldn't confirm that ${stem.name} has been processed. Please refresh the page to check.`,
+      });
+      onProcessingComplete();
+    },
   });
 
   return null; // This component doesn't render anything

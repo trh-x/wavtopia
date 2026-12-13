@@ -1,6 +1,7 @@
 export {
   DEFAULT_URL_EXPIRY_SECONDS,
   StorageService,
+  buildAttachmentContentDisposition,
   type StorageFile,
 } from "./services/storage";
 export { PrismaService } from "./services/prisma";
@@ -9,6 +10,20 @@ export {
   ensureDirectoryExists,
   normalizeFilePath,
 } from "./services/local-storage";
+export { createNotification } from "./services/notifications";
+export { isFileReferencedElsewhere } from "./services/file-references";
+export {
+  isRetryableTransactionError,
+  runTransactionWithRetry,
+} from "./services/transactions";
+export {
+  incrementTrackQuotaSeconds,
+  lockStemCharge,
+  lockTrackCharge,
+  transferReleasedCharges,
+  type ReleasedStem,
+  type ReleasedFullTrack,
+} from "./services/quota-transfer";
 export {
   checkUserHasCapacity,
   updateUserStorage,
@@ -54,8 +69,12 @@ export {
   type PaginatedResponse,
   type PaginationParams,
   type TrackUsageResponse,
+  type SortedCursor,
+  type CursorSortValue,
+  InvalidCursorError,
   encodeCursor,
   decodeCursor,
 } from "./types";
 export * from "./auth";
 export * from "./utils/formatBytes";
+export * from "./utils/formatSeconds";

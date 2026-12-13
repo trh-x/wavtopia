@@ -62,9 +62,7 @@ export function BulkUploadTrack() {
   };
 
   const pendingUploads = state.matches.filter((m) => !m.uploaded);
-  const isUploadInProgress =
-    state.currentUploadIndex >= 0 &&
-    state.currentUploadIndex < pendingUploads.length;
+  const isUploadInProgress = state.isUploading;
   const isUploadComplete =
     pendingUploads.length === 0 && state.matches.length > 0;
 
@@ -98,7 +96,7 @@ export function BulkUploadTrack() {
 
         <UploadList
           matches={state.matches}
-          currentUploadIndex={state.currentUploadIndex}
+          currentUploadPath={state.currentUploadPath}
           draggedCoverArt={draggedCoverArt}
           onRemoveTrack={handleRemoveTrack}
           onUnmatchCoverArt={handleUnmatchCoverArt}
@@ -123,6 +121,7 @@ export function BulkUploadTrack() {
         <UploadProgress
           matches={state.matches}
           currentUploadIndex={state.currentUploadIndex}
+          uploadTotal={state.uploadTotal}
           isUploadInProgress={isUploadInProgress}
           isUploadComplete={isUploadComplete}
           error={state.error}

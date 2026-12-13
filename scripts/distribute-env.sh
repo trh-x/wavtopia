@@ -28,10 +28,12 @@ if [ ! -f "$SOURCE_ENV" ]; then
     exit 1
 fi
 
-# Function to extract env vars used in a config file
+# Function to extract env vars used in a config file. Matches both
+# `process.env.NAME` and `env.NAME`, as config loaders take the environment as
+# an `env` parameter (defaulting to process.env) so they can be tested.
 extract_env_vars() {
     local config_file="$1"
-    grep -o 'process\.env\.[A-Z_]\+' "$config_file" | sed 's/process\.env\.//'
+    { grep -oE '\benv\.[A-Z][A-Z0-9_]*' "$config_file" || true; } | sed 's/^env\.//' | sort -u
 }
 
 # Function to create package env file with matching vars

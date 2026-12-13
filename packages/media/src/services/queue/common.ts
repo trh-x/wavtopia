@@ -1,5 +1,5 @@
 import { Queue, Job, QueueEvents } from "bullmq";
-import { PrismaService, config } from "@wavtopia/core-storage";
+import { Prisma, PrismaService, config } from "@wavtopia/core-storage";
 
 export const prisma = new PrismaService(config.database).db;
 
@@ -33,3 +33,29 @@ export function setupQueueMonitoring<T>(queue: Queue<T>, name: string): void {
     console.error(`${name} job ${jobId} failed:`, failedReason);
   });
 }
+
+/**
+ * The quota charged for a piece of audio: its duration rounded up to whole
+ * seconds (the quota columns are integers).
+ */
+export function quotaSecondsFor(duration: number | null | undefined): number {
+  return Math.ceil(duration ?? 0);
+}
+
+/**
+ * The quota charged for a track: the sum of the charges for the full track and
+ * each of its stems, so that totalQuotaSeconds always equals
+ * fullTrackQuotaSeconds plus the stems' quotaSeconds.
+ */
+export function calculateTotalQuotaSeconds(
+  trackDuration: number,
+  stemDurations: number[]
+): number {
+  return stemDurations.reduce(
+    (acc, d) => acc + quotaSecondsFor(d),
+    quotaSecondsFor(trackDuration)
+  );
+}
+
+// Shared with the backend
+export { incrementTrackQuotaSeconds } from "@wavtopia/core-storage";

@@ -1,0 +1,73 @@
+# Known Issues
+
+Issues found while the test suite was being added, but not fixed at the time,
+are listed here. When you fix one, add a test that describes the intended
+behaviour, then move it to the resolved list.
+
+There are no open issues.
+
+## Resolved
+
+### SVG cover art could carry scripts
+
+Cover art is served from the app's origin (`GET /api/track/:id/cover`). Before
+this fix, an uploaded SVG containing `<script>` would run if someone opened the
+cover URL directly.
+
+- Cover art must now be a PNG, JPEG, GIF or WebP file. SVG is refused, on the
+  backend and in the upload forms.
+- Every cover is served with a sandboxing `Content-Security-Policy` and
+  `X-Content-Type-Options: nosniff`, so SVGs uploaded before the fix can't run
+  scripts either.
+- The other upload fields now only accept audio files. Previously any field
+  accepted any image.
+
+### The media service had no authentication
+
+The media service now requires `Authorization: Bearer <MEDIA_SERVICE_TOKEN>`
+on every `/api/media` request. The backend sends it, and both services refuse
+to start in production without the token. `/health` stays open. See
+[DEPLOYING.md](DEPLOYING.md).
+
+### Client IPs were wrong behind a proxy
+
+The backend now sets Express's `trust proxy` from `TRUST_PROXY`, which defaults
+to `loopback, linklocal, uniquelocal`. Requests arriving through nginx on the
+same host, or through Docker's bridge network, therefore use the client IP from
+`X-Forwarded-For`, and each anonymous listener has their own play rate limit.
+Before, all of them could share the proxy's IP and therefore one limit.
+
+### Some upload routes skipped the quota check
+
+Users over quota are now refused (413) when:
+
+- adding a stem to a fork (`POST /api/track/:id/stem`),
+- replacing a fork's full track (`PATCH /api/track/:id/audio`),
+- replacing a stem's audio (`PATCH /api/track/:id/stem/:stemId` with a file).
+
+Renaming a stem is still allowed over quota. `PATCH /api/track/:id` doesn't
+accept audio, and cover art doesn't count towards the quota, so it needs no
+check.
+
+### Mixed full tracks were quieter than their stems
+
+`buildMixCommand` now uses `amix` with `normalize=0`. By default `amix`
+divides each input by the number of inputs, so a track regenerated from N
+stems came out N times quieter, and adding or deleting a stem changed the
+level of every other stem.
+
+When the sum goes over full scale, for example after a fork adds a loud stem,
+a limiter (`alimiter`, ceiling about -0.26 dBFS, auto-level off, delay
+compensated) stops it clipping in the 16-bit output.
+
+These were checked with FFmpeg 5.1, as installed in the media image:
+
+- A mix that doesn't clip matches the exact sum of the stems.
+- A mix whose sum would peak at +2.7 dBFS is held at the ceiling, with no
+  clipping.
+
+### Fork-of-fork file sharing and quota refunds
+
+Each stem and full track now records the quota it was charged
+(`Stem.quotaSeconds`, `Track.fullTrackQuotaSeconds`). Files are deleted only
+when nothing else references them (`isFileReferencedElsewhere`).

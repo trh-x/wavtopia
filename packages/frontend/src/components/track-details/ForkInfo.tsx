@@ -105,38 +105,44 @@ export function ForkInfo({ track }: ForkInfoProps) {
                 {/* Original Track */}
                 <div className="border-l-4 border-blue-500 pl-4">
                   <h3 className="font-semibold text-lg mb-2">Original</h3>
-                  <div className="bg-gray-50 rounded-lg p-4">
-                    <div className="flex items-start justify-between">
-                      <div className="flex-1">
-                        <Link
-                          to={`/track/${forksData.original.id}`}
-                          className="font-medium text-blue-600 hover:text-blue-800 block"
-                          onClick={() => setShowForksDialog(false)}
-                        >
-                          {forksData.original.title}
-                        </Link>
-                        <p className="text-sm text-gray-600 mt-1">
-                          by {forksData.original.user.username}
-                        </p>
-                        <p className="text-xs text-gray-500 mt-1">
-                          Created{" "}
-                          {formatDistanceToNow(
-                            new Date(forksData.original.createdAt)
-                          )}{" "}
-                          ago
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2 text-sm text-gray-500">
-                        {forksData.original.isPublic ? (
-                          <UserGroupIcon className="w-4 h-4" />
-                        ) : (
-                          <span className="text-xs bg-gray-200 px-2 py-1 rounded">
-                            Private
-                          </span>
-                        )}
+                  {forksData.original ? (
+                    <div className="bg-gray-50 rounded-lg p-4">
+                      <div className="flex items-start justify-between">
+                        <div className="flex-1">
+                          <Link
+                            to={`/track/${forksData.original.id}`}
+                            className="font-medium text-blue-600 hover:text-blue-800 block"
+                            onClick={() => setShowForksDialog(false)}
+                          >
+                            {forksData.original.title}
+                          </Link>
+                          <p className="text-sm text-gray-600 mt-1">
+                            by {forksData.original.user.username}
+                          </p>
+                          <p className="text-xs text-gray-500 mt-1">
+                            Created{" "}
+                            {formatDistanceToNow(
+                              new Date(forksData.original.createdAt)
+                            )}{" "}
+                            ago
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 text-sm text-gray-500">
+                          {forksData.original.isPublic ? (
+                            <UserGroupIcon className="w-4 h-4" />
+                          ) : (
+                            <span className="text-xs bg-gray-200 px-2 py-1 rounded">
+                              Private
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="bg-gray-50 rounded-lg p-4 text-sm text-gray-500">
+                      The original track is private or has been deleted.
+                    </div>
+                  )}
                 </div>
 
                 {/* Forks */}

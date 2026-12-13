@@ -1,4 +1,4 @@
-import { DatePrecision } from "@wavtopia/core-storage";
+import type { DatePrecision } from "@wavtopia/core-storage";
 import { cn } from "@/utils/cn";
 
 interface ReleaseDateProps {
@@ -17,15 +17,20 @@ export function ReleaseDate({
   if (!date) return null;
 
   const dateObj = typeof date === "string" ? new Date(date) : date;
+  if (Number.isNaN(dateObj.getTime())) return null;
 
+  // Release dates are stored as UTC midnight, so they're formatted in UTC
+  // (formatting them in local time would show the previous day, month or year
+  // in timezones behind UTC)
   const formatDate = () => {
     switch (precision) {
       case "YEAR":
-        return dateObj.getFullYear();
+        return dateObj.getUTCFullYear();
       case "MONTH":
         return dateObj.toLocaleDateString(undefined, {
           year: "numeric",
           month: "short",
+          timeZone: "UTC",
         });
       case "DAY":
       default:
@@ -33,6 +38,7 @@ export function ReleaseDate({
           year: "numeric",
           month: "short",
           day: "numeric",
+          timeZone: "UTC",
         });
     }
   };

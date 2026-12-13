@@ -13,7 +13,7 @@ Options:
 By default (no options):
   - Generates new stats for all tracks and stems
   - Overrides any existing stats
-  - ~40% of items get stats
+  - ~60% of items get stats
   - Stats are deterministic based on track/stem names
   - Creates test users if they don't exist
   - Distributes activity across test users
