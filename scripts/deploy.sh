@@ -580,13 +580,28 @@ seed_prod() {
     echo "Production database seeded successfully!"
 }
 
-# Reads a variable's value from an env file (the last assignment, without
-# surrounding quotes), or nothing if it isn't set there
+# Reads a variable's value from an env file as Docker Compose does, or nothing
+# if it isn't set there: the last assignment, with an optional "export"
+# prefix; a quoted value is taken as is, and an unquoted one loses a trailing
+# " # comment" and surrounding whitespace
 read_env_value() {
     local name="$1"
     local file="$2"
     [ -f "$file" ] || return 0
-    grep -E "^${name}=" "$file" | tail -n 1 | cut -d= -f2- | sed -E "s/^\"(.*)\"$/\\1/; s/^'(.*)'$/\\1/"
+    local line
+    line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$file" | tail -n 1)
+    [ -n "$line" ] || return 0
+    local value="${line#*=}"
+    # Leading whitespace
+    value="${value#"${value%%[![:space:]]*}"}"
+    case "$value" in
+        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *)
+            value=$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')
+            ;;
+    esac
+    printf '%s\n' "$value"
 }
 
 # Docker Compose fills in the PostgreSQL, MinIO and Redis containers'
