@@ -192,6 +192,10 @@ The `scripts/` directory contains several utility scripts:
   `.env.local`, so package `.env` files stay in step with it. If there is no root
   `.env.local`, it does nothing. A package `.env` it didn't generate (one written by hand) is saved
   as `.env.bak` before it is overwritten.
+- `sync-prod-to-dev.sh` (`pnpm sync:prod-to-dev`): Copies production's database
+  and MinIO files into the local development services. It replaces the local
+  database. See "Copying production data to a dev machine" in
+  [docs/DEPLOYING.md](docs/DEPLOYING.md).
 
 ### Database Management
 

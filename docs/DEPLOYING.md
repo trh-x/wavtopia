@@ -63,6 +63,33 @@ mv .env.docker .env.production
 rm -f packages/*/.env.docker
 ```
 
+## Copying production data to a dev machine
+
+`pnpm sync:prod-to-dev` (`./scripts/sync-prod-to-dev.sh`) copies production's
+database and MinIO files into the local development services, to debug with
+real data. It only reads from production, through the `wavtopia-prod` context,
+and needs `.env.production` (for the MinIO credentials) and the local services
+running (`pnpm services:up`). Stop `pnpm dev` first. Locally, it:
+
+1. dumps production's database with `pg_dump`, then drops the local `public`
+   schema and restores the dump into it, so **the local database is
+   replaced**,
+2. runs `migrate:deploy`, to apply any migrations the working tree has that
+   production doesn't yet,
+3. opens an SSH tunnel to production's MinIO and runs `mc mirror --remove`
+   (from the MinIO image) to make the local bucket match production's. Files
+   already copied are skipped, so a second run is quicker.
+
+Use `--db-only` or `--files-only` to copy one of the two, and `-y` to skip the
+confirmation. The local Redis queues are left alone. Copying the files needs
+Docker's host networking, which Docker Desktop on macOS doesn't support
+reliably, so on a Mac the script stops unless it's given `--db-only`.
+
+The copy includes users' email addresses and password hashes, and the dump is
+deleted when the script exits. Production passwords work locally; production
+login tokens don't, as long as the local `JWT_SECRET` differs from
+production's.
+
 ## Run database migrations before deploying new code
 
 When a release includes new Prisma migrations

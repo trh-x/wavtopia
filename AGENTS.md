@@ -101,6 +101,9 @@ affects deployment.
   `clean` unless the user asks for that exact command in this session. These
   commands touch the production server, or they delete containers, volumes
   and data.
+- Likewise, don't run `./scripts/sync-prod-to-dev.sh` (`pnpm sync:prod-to-dev`)
+  unless asked: it replaces the local database and copies users' personal
+  data from production.
 - **Migrations run before the new code starts.** `deploy-prod` stops the old
   backend and media service, runs `migrate:deploy` from the new backend image,
   and only then starts the new services. Code may therefore rely on its own
