@@ -1,5 +1,5 @@
 import { cn } from "../../utils/cn";
-import { Track } from "@wavtopia/core-storage";
+import type { Track } from "@wavtopia/core-storage";
 
 function getEngagementLevel(plays: number, downloads: number): number {
   const total = plays + downloads;

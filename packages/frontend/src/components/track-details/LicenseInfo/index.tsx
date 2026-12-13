@@ -9,7 +9,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@/utils/cn";
 import { Track } from "@/types";
-import { LicenseType } from "@wavtopia/core-storage";
+import type { LicenseType } from "@wavtopia/core-storage";
 import CreativeCommonsIcon from "./creative-commons.svg?react";
 import CopyrightIcon from "./copyright.svg?react";
 

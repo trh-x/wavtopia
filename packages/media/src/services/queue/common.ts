@@ -1,5 +1,5 @@
-import { Queue, Job, QueueEvents } from "bullmq";
-import { Prisma, PrismaService, config } from "@wavtopia/core-storage";
+import { Queue, QueueEvents } from "bullmq";
+import { PrismaService, config } from "@wavtopia/core-storage";
 
 export const prisma = new PrismaService(config.database).db;
 

@@ -8,7 +8,6 @@ import {
   PlaybackSource,
   AudioFormat,
   Prisma,
-  config,
 } from "@wavtopia/core-storage";
 import { NextFunction } from "express";
 import { redis } from "../../lib/redis";

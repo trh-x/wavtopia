@@ -1,5 +1,4 @@
 import fs from "fs/promises";
-import path from "path";
 import { fileURLToPath } from "url";
 
 export function normalizeFilePath(filePathOrUrl: string): string {

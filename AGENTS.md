@@ -30,7 +30,7 @@ Use pnpm, never npm, npx or yarn (for example `pnpm exec prisma`, not
 ./scripts/apply-arch-lockfile.sh && pnpm install   # or: pnpm arch-install
 pnpm dev                    # all packages
 pnpm typecheck              # builds core-storage, then type checks everything
-pnpm lint                   # note: backend and frontend lint with --fix
+pnpm lint                   # ESLint, config in .eslintrc.cjs (pnpm lint:fix to fix)
 pnpm test                   # unit tests, no services needed
 pnpm test:services:up       # test PostgreSQL (5433) and Redis (6380)
 pnpm test:integration       # backend + media integration tests (resets the test DB)
@@ -39,8 +39,8 @@ pnpm test:services:down
 
 To run one package's tests: `pnpm --filter @wavtopia/backend test`.
 
-CI (`.github/workflows/test.yml`) runs typecheck, unit tests and integration
-tests. Run all three before calling a change done.
+CI (`.github/workflows/test.yml`) runs typecheck, lint, unit tests and
+integration tests. Run all four before calling a change done.
 
 ### Lockfiles
 

@@ -4,7 +4,7 @@ import { immer } from "zustand/middleware/immer";
 import { api } from "../api/client";
 import { useAuthToken } from "./useAuthToken";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { FeatureFlag } from "@wavtopia/core-storage";
+import type { FeatureFlag } from "@wavtopia/core-storage";
 import { useMutation } from "@tanstack/react-query";
 
 type Middlewares = [["zustand/devtools", never], ["zustand/immer", never]];
@@ -97,8 +97,6 @@ export function useInitializeFeatureFlags() {
         const { flags } = await api.auth.getEnabledFeatures(token);
         setEnabledFeatures(new Set(flags));
         return flags;
-      } catch (error) {
-        throw error;
       } finally {
         setIsLoading(false);
       }

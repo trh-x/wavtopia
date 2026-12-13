@@ -248,6 +248,7 @@ export async function getFilterOptions() {
 /**
  * Example usage
  */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- run by uncommenting the call below
 async function example() {
   // Simple filtering with Prisma
   const technoTracks = await filterTracks({

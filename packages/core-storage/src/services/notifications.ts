@@ -1,4 +1,4 @@
-import type { Notification, PrismaClient, User } from ".prisma/client";
+import type { Notification, PrismaClient } from ".prisma/client";
 import { NotificationType, Prisma } from ".prisma/client";
 
 export async function createNotification(

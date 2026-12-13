@@ -78,16 +78,6 @@ export const fullTrackReplacementQueue = createQueue<FullTrackReplacementJob>(
 // Set up monitoring
 setupQueueMonitoring(fullTrackReplacementQueue, "Full Track Replacement");
 
-interface StemFileData {
-  url: string;
-  size: number;
-  originalName: string;
-  metadata: {
-    name: string;
-    type: string;
-  };
-}
-
 interface FullTrackReplacementJob {
   trackId: string;
   audioFileUrl: string;

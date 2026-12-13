@@ -1,6 +1,5 @@
 import { Router } from "express";
 import { authenticate } from "../middleware/auth";
-import { AppError } from "../middleware/errorHandler";
 import { z } from "zod";
 import {
   getUserNotifications,
