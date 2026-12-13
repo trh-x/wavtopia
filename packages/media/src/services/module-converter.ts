@@ -16,6 +16,18 @@ export interface ConvertedStem {
   filename: string;
 }
 
+const MODULE_FORMATS: ReadonlySet<string> = new Set([
+  SourceFormat.XM,
+  SourceFormat.IT,
+  SourceFormat.S3M,
+  SourceFormat.MOD,
+]);
+
+/** Whether a track's original format is a tracker module (not audio). */
+export function isModuleFormat(format: string | null | undefined): boolean {
+  return !!format && MODULE_FORMATS.has(format);
+}
+
 interface ConversionResult {
   fullTrackWavBuffer: Buffer;
   stems: ConvertedStem[];

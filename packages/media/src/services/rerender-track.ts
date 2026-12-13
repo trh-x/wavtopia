@@ -1,11 +1,10 @@
 import {
   AudioFileConversionStatus,
-  SourceFormat,
   TrackStatus,
   runTransactionWithRetry,
   updateUserStorage,
 } from "@wavtopia/core-storage";
-import { convertModuleToWAV } from "./module-converter";
+import { convertModuleToWAV, isModuleFormat } from "./module-converter";
 import { deleteFile, getObject } from "./storage";
 import { deleteUnreferencedFiles } from "./storage/references";
 import { processFullTrack, processStem } from "./track-audio";
@@ -21,13 +20,6 @@ export interface RerenderSummary {
   stemCount: number;
   quotaSecondsChange: number;
 }
-
-const MODULE_FORMATS: SourceFormat[] = [
-  SourceFormat.XM,
-  SourceFormat.IT,
-  SourceFormat.S3M,
-  SourceFormat.MOD,
-];
 
 // Forgets a track's or stem's WAV/FLAC files (their URLs are cleared
 // separately, as tracks and stems name them differently), which were rendered
@@ -78,7 +70,7 @@ export async function rerenderTrack(
   if (track.status !== TrackStatus.ACTIVE) {
     throw new Error(`Track ${trackId} is ${track.status}, not ACTIVE`);
   }
-  if (!MODULE_FORMATS.includes(track.originalFormat)) {
+  if (!isModuleFormat(track.originalFormat)) {
     throw new Error(
       `Track ${trackId} is ${track.originalFormat}, not a module format`
     );

@@ -1,5 +1,5 @@
 import { Job, Worker } from "bullmq";
-import { convertModuleToWAV } from "../module-converter";
+import { convertModuleToWAV, isModuleFormat } from "../module-converter";
 import { convertAudioToFormat } from "../audio-file-converter";
 import {
   AudioFileConversionStatus,
@@ -57,16 +57,8 @@ async function uploadAudioFile(
   );
 }
 
-const MODULE_FORMATS: ReadonlySet<string> = new Set([
-  SourceFormat.XM,
-  SourceFormat.IT,
-  SourceFormat.S3M,
-  SourceFormat.MOD,
-]);
-
-export function isModuleFormat(format: string | null | undefined): boolean {
-  return !!format && MODULE_FORMATS.has(format);
-}
+// Re-exported for existing importers
+export { isModuleFormat };
 
 /**
  * The job ID for a conversion, so that the same conversion can't be queued
