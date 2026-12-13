@@ -147,3 +147,7 @@ affects deployment.
 ## Commits
 
 - Do not co-sign commits: never add a `Co-Authored-By:` trailer (or any other AI attribution line) to commit messages or pull request descriptions.
+- Keep pull request descriptions concise: a sentence or two on what the
+  change does and why, a short list of other changes, and any steps needed
+  after merging (renamed files, commands to run). Leave the details to the
+  commit messages.
