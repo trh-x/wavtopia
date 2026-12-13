@@ -22,32 +22,46 @@ context exists with `docker context ls`. The script switches to it while it
 deploys and back to `default` afterwards; if a deploy is interrupted, check
 that `docker context show` is `default` again before building anything.
 
-### `.env.docker`
+### `.env.production`
 
-The backend and media service images take their environment from
-`.env.docker` in the repository root. Copy `.env.docker.example` and fill it
-in:
+Production takes its whole environment from `.env.production` in the
+repository root. Copy `.env.production.example` and fill it in:
 
 ```bash
-cp .env.docker.example .env.docker
+cp .env.production.example .env.production
 ```
 
 Hosts in it are Docker Compose service names (`postgres`, `minio`, `redis`,
 `http://media:3001`), as the services reach each other over the compose
-network. Every build command runs `./scripts/distribute-env.sh .env.docker`,
-which writes `packages/*/.env.docker`, and the image builds copy those files
-in. A change to `.env.docker` therefore takes effect only when the images are
-rebuilt and redeployed.
+network. It is used in two ways:
 
-Docker Compose doesn't read `.env.docker`. It reads the root `.env` of the
-machine you deploy from to fill in the PostgreSQL, MinIO and Redis
-containers' credentials (`POSTGRES_*`, `MINIO_ROOT_*`, `REDIS_USERNAME`,
-`REDIS_PASSWORD`), falling back to the defaults in `docker-compose.yml`.
-Those must match the credentials in `.env.docker`. PostgreSQL and MinIO only
-use theirs when their data volume is first created, but Redis is configured
-with them each time its container starts. `deploy-prod` and `up-prod` check
-that they match before building anything, and stop if they don't, naming the
-variables that differ.
+- **The backend and media images.** Every build command runs
+  `./scripts/distribute-env.sh .env.production`, which writes
+  `packages/*/.env.production`, and the image builds copy those files in. A
+  change to them therefore takes effect only when the images are rebuilt and
+  redeployed.
+- **The PostgreSQL, MinIO and Redis containers.** The production commands run
+  Docker Compose with `--env-file .env.production`, so the containers'
+  credentials (`POSTGRES_*`, `MINIO_ROOT_*`, `REDIS_USERNAME`,
+  `REDIS_PASSWORD`) come from the same file as the services'. PostgreSQL only
+  uses its credentials when its data volume is first created, but MinIO and
+  Redis take theirs each time their containers are created.
+
+The production commands stop if the file is missing. Nothing from
+`.env.local`, the local development environment, is deployed: Compose doesn't
+read it unless it's passed with `--env-file`, and `.dockerignore` keeps the
+`packages/*/.env` files generated from it out of the image builds.
+
+Before these files were renamed, the local environment was `.env` and the
+production one `.env.docker`, and Compose read the deploying machine's `.env`
+for the containers' credentials. On a machine set up before then, rename them,
+and delete the old generated package files:
+
+```bash
+mv .env .env.local
+mv .env.docker .env.production
+rm -f packages/*/.env.docker
+```
 
 ## Run database migrations before deploying new code
 
@@ -94,8 +108,8 @@ pnpm --filter @wavtopia/core-storage migrate:deploy
 ## Required environment variables
 
 In production (`NODE_ENV=production`), the backend and media service refuse
-to start without these. Set them in `.env.docker` and run
-`./scripts/distribute-env.sh .env.docker`, which `deploy.sh` also does.
+to start without these. Set them in `.env.production` and run
+`./scripts/distribute-env.sh .env.production`, which `deploy.sh` also does.
 
 - `JWT_SECRET`: the secret for signing login tokens. Generate it once and
   keep it, as changing it logs everyone out.

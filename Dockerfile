@@ -26,7 +26,7 @@ COPY pnpm-lock*.yaml ./
 # Copy all packages
 COPY packages ./packages
 # Copy env file for the core-storage package
-COPY packages/core-storage/.env.docker packages/core-storage/.env
+COPY packages/core-storage/.env.production packages/core-storage/.env
 
 # Copy scripts
 COPY scripts/apply-arch-lockfile.sh ./scripts/

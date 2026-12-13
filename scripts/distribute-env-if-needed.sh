@@ -10,12 +10,20 @@ set -e
 # distribute-env.sh didn't generate is copied to <file>.bak before it is
 # overwritten.
 #
-# Usage: ./scripts/distribute-env-if-needed.sh [<.env file>]   (default: .env)
+# Usage: ./scripts/distribute-env-if-needed.sh [<env file>]   (default: .env.local)
 
-SOURCE_ENV="${1:-.env}"
+SOURCE_ENV="${1:-.env.local}"
+# The packages' copies of .env.local are named .env (see distribute-env.sh)
 NAME=$(basename "$SOURCE_ENV")
+NAME="${NAME%.local}"
 
 if [ ! -f "$SOURCE_ENV" ]; then
+    # The local environment used to be .env: don't run on its stale copies
+    if [ "$SOURCE_ENV" = ".env.local" ] && [ -f .env ]; then
+        echo "Error: there is a root .env but no .env.local. The local environment file is now"
+        echo ".env.local; rename it with: mv .env .env.local"
+        exit 1
+    fi
     echo "No root $SOURCE_ENV, skipping distribute-env.sh"
     exit 0
 fi

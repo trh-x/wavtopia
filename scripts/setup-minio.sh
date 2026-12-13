@@ -3,7 +3,7 @@
 set -e  # Exit on any error
 
 # Load environment variables
-source .env
+source .env.local
 
 # Wait for MinIO to be ready
 echo "Waiting for MinIO to be ready..."

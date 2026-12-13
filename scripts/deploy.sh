@@ -369,8 +369,8 @@ build_workspace() {
     
     # Distribute environment variables to packages first
     echo "Distributing environment variables to packages..."
-    debug_log "Running distribute-env.sh for .env.docker"
-    ./scripts/distribute-env.sh .env.docker
+    debug_log "Running distribute-env.sh for .env.production"
+    ./scripts/distribute-env.sh .env.production
     
     # Set empty registry prefix for local builds to avoid Docker Hub lookup
     export REGISTRY_PREFIX=""
@@ -400,7 +400,7 @@ deploy_prod() {
     debug_log "Starting deployment process"
     debug_log "Using Docker volumes base path: $DOCKER_VOLUMES_BASE"
 
-    check_compose_credentials
+    require_production_env
     
     check_prod_connection
 
@@ -477,7 +477,7 @@ deploy_prod() {
     docker pull "${REGISTRY_PREFIX}wavtopia-media:latest"
     docker pull "${REGISTRY_PREFIX}wavtopia-backend:latest"
     
-    local compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production)
+    local compose=(docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml --profile production)
 
     # Update the other services' images (PostgreSQL, MinIO, Redis). If one
     # can't be pulled, the server's existing copy is used: MinIO's images were
@@ -538,13 +538,14 @@ deploy_prod() {
 # Function to bootstrap production database
 bootstrap_prod() {
     echo "Bootstrapping production database..."
+    require_production_env
     check_prod_connection
 
     # TODO: Follow the same pattern as seed_prod for registry/tunnel
 
     # Run bootstrap command in production context
     docker context use wavtopia-prod
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production run --rm \
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml --profile production run --rm \
       backend sh -c "cd /app/node_modules/@wavtopia/core-storage && npm run bootstrap:prod"
     
     # Switch back to default context
@@ -555,6 +556,7 @@ bootstrap_prod() {
 # Function to seed production database
 seed_prod() {
     echo "Seeding production database..."
+    require_production_env
     check_prod_connection
 
     # Get actual registry port before setting up tunnel
@@ -572,7 +574,7 @@ seed_prod() {
 
     # Run seed command in production context
     docker context use wavtopia-prod
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production run --rm \
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml --profile production run --rm \
       backend sh -c "cd /app/node_modules/@wavtopia/core-storage && npm run db:seed:prod"
     
     # Switch back to default context
@@ -580,74 +582,20 @@ seed_prod() {
     echo "Production database seeded successfully!"
 }
 
-# Reads a variable's value from an env file as Docker Compose does, or nothing
-# if it isn't set there: the last assignment, with an optional "export"
-# prefix; a quoted value is taken as is, and an unquoted one loses a trailing
-# " # comment" and surrounding whitespace
-read_env_value() {
-    local name="$1"
-    local file="$2"
-    [ -f "$file" ] || return 0
-    local line
-    line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$file" | tail -n 1)
-    [ -n "$line" ] || return 0
-    local value="${line#*=}"
-    # Leading whitespace
-    value="${value#"${value%%[![:space:]]*}"}"
-    case "$value" in
-        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
-        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
-        *)
-            value=$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')
-            ;;
-    esac
-    printf '%s\n' "$value"
-}
-
-# Docker Compose fills in the PostgreSQL, MinIO and Redis containers'
-# credentials from the root .env (or the shell environment, or the defaults in
-# docker-compose.yml), but the backend and media service get theirs from
-# .env.docker. If they differ, the services can't connect: Redis, for one,
-# takes its password from the root .env each time it starts. Only variable
-# names are printed, never values.
-check_compose_credentials() {
-    # Each name, with its default in docker-compose.yml
-    local vars=(
-        "POSTGRES_USER=wavtopia"
-        "POSTGRES_PASSWORD=wavtopia"
-        "POSTGRES_DB=wavtopia"
-        "MINIO_ROOT_USER=wavtopia"
-        "MINIO_ROOT_PASSWORD=wavtopia123"
-        "REDIS_USERNAME=wavtopia"
-        "REDIS_PASSWORD=wavtopia123"
-    )
-    local mismatched=()
-    local entry name default compose_value docker_value
-    for entry in "${vars[@]}"; do
-        name="${entry%%=*}"
-        default="${entry#*=}"
-        docker_value=$(read_env_value "$name" .env.docker)
-        # Nothing to compare if the services don't set it
-        [ -n "$docker_value" ] || continue
-        if [ -n "${!name}" ]; then
-            compose_value="${!name}"
+# Docker Compose takes the PostgreSQL, MinIO and Redis containers' settings
+# from .env.production (passed with --env-file), the file the backend and media
+# images are built from, so the containers and services can't disagree
+require_production_env() {
+    if [ ! -f .env.production ]; then
+        if [ -f .env.docker ]; then
+            echo "Error: .env.production is missing. The production environment file used to be"
+            echo ".env.docker; rename it with: mv .env.docker .env.production"
         else
-            compose_value=$(read_env_value "$name" .env)
-            compose_value="${compose_value:-$default}"
+            echo "Error: .env.production is missing. Copy .env.production.example and fill it in;"
+            echo "see \".env.production\" in docs/DEPLOYING.md."
         fi
-        if [ "$compose_value" != "$docker_value" ]; then
-            mismatched+=("$name")
-        fi
-    done
-
-    if [ ${#mismatched[@]} -gt 0 ]; then
-        echo "Error: these credentials differ between .env.docker and what Docker Compose"
-        echo "uses (the root .env, the shell environment or docker-compose.yml's defaults):"
-        printf '  - %s\n' "${mismatched[@]}"
-        echo "Make them match before deploying. See \".env.docker\" in docs/DEPLOYING.md."
         exit 1
     fi
-    debug_log "Compose credentials match .env.docker"
 }
 
 # Function to verify production volume directories
@@ -735,15 +683,15 @@ case $COMMAND in
         build_backend
         ;;
     "up-dev")
-        docker compose --profile development up -d
+        docker compose --env-file .env.local --profile development up -d
         ;;
     "up-prod")
-        check_compose_credentials
+        require_production_env
         build_workspace
         build_tools
         build_media
         build_backend
-        DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production up -d
+        DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml --profile production up -d
         ;;
     "down")
         docker compose down

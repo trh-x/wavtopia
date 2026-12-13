@@ -28,7 +28,7 @@ RUN mkdir -p /tmp/uploads && \
     chmod 775 /tmp/uploads
 
 # Copy env file for the backend service
-COPY packages/backend/.env.docker .env
+COPY packages/backend/.env.production .env
 
 ENV NODE_ENV=production
 

@@ -5,6 +5,9 @@ set -e  # Exit on any error
 # Debug mode flag
 DEBUG=0
 USE_ENV_PASSWORDS=0
+# The env file with the current credentials, which gets the new ones: .env.local
+# for the local services, or .env.production with the wavtopia-prod context active
+ENV_FILE=".env.local"
 
 # Debug logging function
 debug_log() {
@@ -39,6 +42,10 @@ while [ $# -gt 0 ]; do
             USE_ENV_PASSWORDS=1
             shift
             ;;
+        --env-file)
+            ENV_FILE="$2"
+            shift 2
+            ;;
         *)
             break
             ;;
@@ -46,11 +53,11 @@ while [ $# -gt 0 ]; do
 done
 
 # Load current environment variables
-if [ -f .env ]; then
-    source .env
-    debug_log "Loaded environment from .env"
+if [ -f "$ENV_FILE" ]; then
+    source "$ENV_FILE"
+    debug_log "Loaded environment from $ENV_FILE"
 else
-    echo "No .env file found. Please copy .env.example to .env first."
+    echo "No $ENV_FILE file found. Please copy $ENV_FILE.example to $ENV_FILE first."
     exit 1
 fi
 
@@ -298,10 +305,13 @@ update_pgadmin() {
     echo "Updating pgAdmin password..."
     assign_new_credentials pgadmin
 
+    # pgAdmin only reads PGADMIN_PASSWORD (as PGADMIN_DEFAULT_PASSWORD) when its
+    # data volume is first created: neither a restart nor a recreated container
+    # changes the password of an existing login
     if [ "$USE_ENV_PASSWORDS" -eq 1 ]; then
-        echo "ℹ️  No .env file update is needed; password is already set in the current .env file. Restart the pgAdmin container to apply the change."
+        echo "ℹ️  No env file update is needed; the password is already set in $ENV_FILE. pgAdmin only uses it when its data volume is first created: to change an existing login's password, sign in to pgAdmin and change it there."
     else
-        echo "ℹ️  pgAdmin password will be applied after updating .env files and restarting the container"
+        echo "ℹ️  The pgAdmin password in $ENV_FILE will be updated, but pgAdmin only uses it when its data volume is first created: to change an existing login's password, sign in to pgAdmin and change it there."
     fi
 }
 
@@ -309,20 +319,31 @@ update_redis() {
     echo "Updating Redis password..."
     assign_new_credentials redis
 
-    if [ "$USE_ENV_PASSWORDS" -eq 1 ]; then
-        echo "ℹ️  No .env file update is needed; password is already set in the current .env file. Restart the Redis container to apply the change."
+    # Redis takes its password from its start command, which Docker Compose
+    # fills in when it creates the container: a restart keeps the old one
+    local apply
+    if [ "$(basename "$ENV_FILE")" = ".env.production" ]; then
+        # The backend and media images have the password baked in too
+        apply="redeploy (./scripts/deploy.sh --volumes-base <path> deploy-prod), which rebuilds the images and recreates the container"
     else
-        echo "ℹ️  Redis password will be applied after updating .env files and restarting the container"
+        apply="recreate the container with: pnpm services:up"
+    fi
+    if [ "$USE_ENV_PASSWORDS" -eq 1 ]; then
+        echo "ℹ️  No env file update is needed; the password is already set in $ENV_FILE. To apply it, $apply. (Restarting the container keeps the old password.)"
+    else
+        echo "ℹ️  The Redis password will be applied once $ENV_FILE is updated: then $apply. (Restarting the container keeps the old password.)"
     fi
 }
 
 show_usage() {
-    echo "Usage: $0 [--debug] [--use-env] [service...]"
-    echo "Updates service passwords by prompting for new values or using .env values"
+    echo "Usage: $0 [--debug] [--use-env] [--env-file <file>] [service...]"
+    echo "Updates service passwords by prompting for new values or using the env file's values"
     echo
     echo "Options:"
     echo "  --debug      Enable debug logging"
-    echo "  --use-env    Use passwords from current .env file (no prompt)"
+    echo "  --use-env    Use passwords from the current env file (no prompt)"
+    echo "  --env-file   The env file with the current credentials (default: .env.local)."
+    echo "               Use .env.production with the wavtopia-prod Docker context active."
     echo
     echo "Available services:"
     echo "  postgres   - Update PostgreSQL password"
@@ -341,10 +362,10 @@ if [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
 fi
 
 if [ "$USE_ENV_PASSWORDS" -eq 1 ]; then
-    echo "This script will use passwords from the current .env file for each service."
+    echo "This script will use passwords from $ENV_FILE for each service."
 else
     echo "This script will prompt for new passwords for each service."
-    echo "The changes will be saved to new .env files for review"
+    echo "The changes will be saved to $ENV_FILE.new for review"
 fi
 echo
 echo "Allowed password characters:"
@@ -394,26 +415,20 @@ fi
 # After all updates are done, generate new env files
 if [ "$USE_ENV_PASSWORDS" -eq 1 ]; then
     echo
-    echo "--use-env was set: No new .env files were created. Passwords were taken from the current .env file."
+    echo "--use-env was set: No new env file was created. Passwords were taken from $ENV_FILE."
 elif [ $# -eq 0 ] || [ $# -gt 0 ]; then
-    update_env_file ".env"
-    update_env_file ".env.docker"
+    update_env_file "$ENV_FILE"
     echo
-    echo "New environment files have been created:"
-    echo "- .env.new"
-    echo "- .env.docker.new"
+    echo "A new environment file has been created: $ENV_FILE.new"
     echo
     echo "Review the changes with:"
-    echo "  diff .env .env.new"
-    echo "  diff .env.docker .env.docker.new"
+    echo "  diff $ENV_FILE $ENV_FILE.new"
     echo
-    echo "Then copy them over with:"
-    echo "  cp .env.new .env"
-    echo "  cp .env.docker.new .env.docker"
+    echo "Then copy it over with:"
+    echo "  cp $ENV_FILE.new $ENV_FILE"
     echo
     echo "Finally, distribute the new env values to packages:"
-    echo "  ./scripts/distribute-env.sh .env"
-    echo "  ./scripts/distribute-env.sh .env.docker"
+    echo "  ./scripts/distribute-env.sh $ENV_FILE"
 fi
 
 echo

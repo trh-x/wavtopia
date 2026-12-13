@@ -72,8 +72,8 @@ before you run it.
   `src/config.ts`. The backend and media service export
   `loadConfig(env = process.env)`, so read variables there as `env.NAME`.
   That keeps the config testable, and it lets `scripts/distribute-env.sh` find
-  the variables. Add new variables to the root `.env.example` as well, and
-  to `.env.docker.example` if the deployed services use them.
+  the variables. Add new variables to the root `.env.local.example` as well,
+  and to `.env.production.example` if the deployed services use them.
 - **Scope**: keep changes focused. Do not remove or rewrite unrelated code or
   comments, and do not reorganize code that the task doesn't need changed.
 
@@ -116,15 +116,17 @@ affects deployment.
   and the media service refuses to start without `MEDIA_SERVICE_TOKEN`. If you add a variable that production needs, do all
   of the following:
   - read it in the package's `loadConfig(env)`, so that `distribute-env.sh`
-    copies it from `.env.docker`
-  - add it to `.env.example` and `.env.docker.example`
+    copies it from `.env.production`
+  - add it to `.env.local.example` and `.env.production.example`
   - document it in DEPLOYING.md
   - make the service fail at startup in production if the value is missing,
     rather than later at runtime
-- **`.env.docker` holds production secrets.** The deploy builds bake it (via
-  `packages/*/.env.docker`) into the images. Don't print or copy its values,
-  and don't create or edit it unless asked; `.env.docker.example` documents
-  what goes in it. Production commands use the `wavtopia-prod` Docker
+- **`.env.production` holds production secrets.** The deploy builds bake it
+  (via `packages/*/.env.production`) into the images, and the production
+  Compose commands read it (`--env-file`) for the PostgreSQL, MinIO and Redis
+  containers. Don't print or copy its values, and don't create or edit it
+  unless asked; `.env.production.example` documents what goes in it. The
+  local development environment is `.env.local`, which is never deployed. Production commands use the `wavtopia-prod` Docker
   context, which `setup-remote` creates; see "Before deploying from a
   machine" in DEPLOYING.md.
 - **Shared settings.** The backend and media service must use the same

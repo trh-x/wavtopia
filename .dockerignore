@@ -12,3 +12,11 @@
 
 # Exclude .git directories and files in packages
 packages/**/.git
+
+# Exclude the packages' local development env files (generated from .env.local)
+# from builds with the repository root as their context, so they can't end up in
+# an image. The builds copy in .env.production instead. (The media image's
+# context is packages/media, which this file doesn't cover; its Dockerfile copies
+# only named files.)
+packages/**/.env
+packages/**/.env.bak
