@@ -72,7 +72,8 @@ before you run it.
   `src/config.ts`. The backend and media service export
   `loadConfig(env = process.env)`, so read variables there as `env.NAME`.
   That keeps the config testable, and it lets `scripts/distribute-env.sh` find
-  the variables. Add new variables to the root `.env.example` as well.
+  the variables. Add new variables to the root `.env.example` as well, and
+  to `.env.docker.example` if the deployed services use them.
 - **Scope**: keep changes focused. Do not remove or rewrite unrelated code or
   comments, and do not reorganize code that the task doesn't need changed.
 
@@ -116,10 +117,16 @@ affects deployment.
   of the following:
   - read it in the package's `loadConfig(env)`, so that `distribute-env.sh`
     copies it from `.env.docker`
-  - add it to `.env.example`
+  - add it to `.env.example` and `.env.docker.example`
   - document it in DEPLOYING.md
   - make the service fail at startup in production if the value is missing,
     rather than later at runtime
+- **`.env.docker` holds production secrets.** The deploy builds bake it (via
+  `packages/*/.env.docker`) into the images. Don't print or copy its values,
+  and don't create or edit it unless asked; `.env.docker.example` documents
+  what goes in it. Production commands use the `wavtopia-prod` Docker
+  context, which `setup-remote` creates; see "Before deploying from a
+  machine" in DEPLOYING.md.
 - **Shared settings.** The backend and media service must use the same
   `UPLOAD_DIR` and `MEDIA_SERVICE_TOKEN`. Keep the `docker-compose.yml`
   volumes and environment consistent between the two.

@@ -1,5 +1,52 @@
 # Deployment Notes
 
+## Before deploying from a machine
+
+`./scripts/deploy.sh` builds the images locally, from the working tree (not
+a particular branch or commit), and runs Docker commands on the production
+server through a Docker context. A machine needs two things set up first.
+
+### The `wavtopia-prod` Docker context
+
+The production commands (`deploy-prod`, `verify-prod-volumes`,
+`bootstrap-prod`, `seed-prod`, `test-registry`) use a Docker context named
+`wavtopia-prod`, which connects to the server over SSH. Create it with:
+
+```bash
+./scripts/deploy.sh setup-remote
+```
+
+It asks for the host, SSH user and port, tests the connection, and offers to
+start the image registry on the server if there isn't one. Check that the
+context exists with `docker context ls`. The script switches to it while it
+deploys and back to `default` afterwards; if a deploy is interrupted, check
+that `docker context show` is `default` again before building anything.
+
+### `.env.docker`
+
+The backend and media service images take their environment from
+`.env.docker` in the repository root. Copy `.env.docker.example` and fill it
+in:
+
+```bash
+cp .env.docker.example .env.docker
+```
+
+Hosts in it are Docker Compose service names (`postgres`, `minio`, `redis`,
+`http://media:3001`), as the services reach each other over the compose
+network. Every build command runs `./scripts/distribute-env.sh .env.docker`,
+which writes `packages/*/.env.docker`, and the image builds copy those files
+in. A change to `.env.docker` therefore takes effect only when the images are
+rebuilt and redeployed.
+
+Docker Compose doesn't read `.env.docker`. It reads the root `.env` of the
+machine you deploy from to fill in the PostgreSQL, MinIO and Redis
+containers' credentials (`POSTGRES_*`, `MINIO_ROOT_*`, `REDIS_USERNAME`,
+`REDIS_PASSWORD`), falling back to the defaults in `docker-compose.yml`.
+Those must match the credentials in `.env.docker`. PostgreSQL and MinIO only
+use theirs when their data volume is first created, but Redis is configured
+with them each time its container starts.
+
 ## Run database migrations before deploying new code
 
 When a release includes new Prisma migrations
