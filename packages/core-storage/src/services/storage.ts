@@ -13,11 +13,9 @@ export class StorageService {
   private accessKey: string;
 
   constructor(config: StorageConfig) {
-    const { secretKey, ...rest } = config;
-    console.log("Initializing storage service with config:", {
-      ...rest,
-      secretKey: secretKey.slice(0, 2) + "..." + secretKey.slice(-2),
-    });
+    // Never log any part of the secret key
+    const { secretKey: _secretKey, ...rest } = config;
+    console.log("Initializing storage service with config:", rest);
     this.client = new Client({
       endPoint: config.endpoint,
       port: config.port,
