@@ -4,6 +4,7 @@ import { StemUpload, StemFile } from "@/components/ui/StemUpload";
 import { TrackForm, BaseTrackFormData } from "@/components/forms/TrackForm";
 import { useForm } from "@/hooks/useForm";
 import type { License } from "@wavtopia/core-storage";
+import { getOriginalFormat } from "./originalFormat";
 
 export interface UploadTrackFormData extends BaseTrackFormData {
   original: File | null;
@@ -54,16 +55,7 @@ export function UploadTrackForm({
   const handleFileSelect = (files: File[], field: FileField) => {
     const file = files[0] || null;
     if (file && field === "original") {
-      const format = file.name.split(".").pop()?.toLowerCase();
-      handleChange(
-        "originalFormat",
-        format === "it" ||
-          format === "mod" ||
-          format === "wav" ||
-          format === "flac"
-          ? format
-          : "xm"
-      );
+      handleChange("originalFormat", getOriginalFormat(file.name));
     }
     handleChange(field, file);
   };
