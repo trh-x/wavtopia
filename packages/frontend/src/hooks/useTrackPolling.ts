@@ -86,7 +86,7 @@ export function useTrackPolling<B>({
     const startedAt = Date.now();
     let stopped = false;
     let inFlight: AbortController | null = null;
-    let intervalId: ReturnType<typeof setInterval> | undefined;
+    let intervalId: ReturnType<typeof setInterval> | undefined = undefined;
 
     const stop = () => {
       stopped = true;

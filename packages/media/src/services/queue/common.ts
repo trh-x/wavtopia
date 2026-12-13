@@ -1,5 +1,5 @@
-import { Queue, Job, QueueEvents } from "bullmq";
-import { Prisma, PrismaService, config } from "@wavtopia/core-storage";
+import { Queue, QueueEvents } from "bullmq";
+import { PrismaService, config } from "@wavtopia/core-storage";
 
 export const prisma = new PrismaService(config.database).db;
 
@@ -12,10 +12,21 @@ export const standardJobOptions = {
   },
 };
 
-// Utility function to create a queue with standard configuration
+// How long finished jobs are kept in Redis, in seconds: long enough for their
+// status to be looked up (GET /status/:jobId) and failures investigated, but
+// not forever, as each finished job is otherwise kept
+export const COMPLETED_JOB_RETENTION_SECONDS = 7 * 24 * 60 * 60;
+export const FAILED_JOB_RETENTION_SECONDS = 30 * 24 * 60 * 60;
+
+// Utility function to create a queue with standard configuration. A job's own
+// options override the defaults.
 export function createQueue<T>(name: string): Queue<T> {
   return new Queue<T>(name, {
     connection: config.redis,
+    defaultJobOptions: {
+      removeOnComplete: { age: COMPLETED_JOB_RETENTION_SECONDS },
+      removeOnFail: { age: FAILED_JOB_RETENTION_SECONDS },
+    },
   });
 }
 

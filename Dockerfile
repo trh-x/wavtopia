@@ -1,4 +1,4 @@
-ARG WORKSPACE_APT_IMAGE
+ARG WORKSPACE_APT_IMAGE=wavtopia-apt-base
 FROM ${WORKSPACE_APT_IMAGE}
 
 SHELL ["/bin/sh", "-c"]

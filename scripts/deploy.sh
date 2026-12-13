@@ -149,7 +149,7 @@ setup_tunnel() {
     echo "Setting up SSH tunnel for registry access..."
     
     # Check for existing process on the port
-    if ss -ln | egrep -q "^tcp.*:${REGISTRY_PORT}\\b"; then
+    if ss -ln 2>/dev/null | egrep -q "^tcp.*:${REGISTRY_PORT}\\b"; then
         echo "Error: Port ${REGISTRY_PORT} is already in use"
         echo "Please stop any existing process using this port and try again"
         exit 1
@@ -166,7 +166,7 @@ setup_tunnel() {
     # Wait for tunnel to be established and get PID
     echo "Waiting for tunnel to be established..."
     for i in {1..5}; do
-        TUNNEL_PID=$(ss -lpn | grep ":${REGISTRY_PORT}" | grep -o 'pid=\([0-9]*\)' | cut -d= -f2)
+        TUNNEL_PID=$(ss -lpn 2>/dev/null | grep ":${REGISTRY_PORT}" | grep -o 'pid=\([0-9]*\)' | cut -d= -f2)
         if [ -n "$TUNNEL_PID" ]; then
             echo "Tunnel established with PID ${TUNNEL_PID}"
             break
@@ -179,8 +179,7 @@ setup_tunnel() {
         exit 1
     fi
     
-    # Set up cleanup trap
-    trap cleanup_tunnel EXIT
+    # The EXIT trap (see on_exit) closes the tunnel
     
     # Wait for tunnel to be ready
     echo "Testing tunnel connection..."
@@ -315,11 +314,9 @@ setup_remote() {
 # Function to build a service and capture its image ID
 build_service() {
     local service_name="$1"
-    local temp_file=$(mktemp)
-    
+
     debug_log "Building service: $service_name"
-    debug_log "Using temporary file: $temp_file"
-    
+
     # Set empty registry prefix for local builds to avoid Docker Hub lookup
     export REGISTRY_PREFIX=""
     
@@ -330,7 +327,7 @@ build_service() {
         debug_log "Using build args: $build_args"
     fi
     
-    # Build and capture the image ID
+    # Build the image
     debug_log "Starting build for $service_name..."
     COMPOSE_DOCKER_CLI_BUILD=1 docker compose --profile build build $build_args "$service_name" 2>&1 | while read -r line; do
         if [ "$DEBUG" = true ]; then
@@ -338,19 +335,22 @@ build_service() {
         else
             echo "$line"
         fi
-        if [[ $line =~ "writing image sha256:" ]]; then
-            echo "$line" | sed -n 's/.*sha256:\([a-f0-9]*\).*/sha256:\1/p' > "$temp_file"
-            debug_log "${service_name} image ID: $(cat "$temp_file")"
-        fi
     done
+    # The pipeline's status is the loop's, so check the build's own status
+    local build_status=${PIPESTATUS[0]}
+    if [ "$build_status" -ne 0 ]; then
+        echo "Error: Failed to build $service_name (exit status $build_status)"
+        exit 1
+    fi
 
-    new_docker_image_id=$(cat "$temp_file")
+    # Ask Docker for the image ID rather than reading it from the build output,
+    # whose format depends on the image store (the containerd store doesn't
+    # print "writing image sha256:...")
+    new_docker_image_id=$(docker image inspect --format '{{.Id}}' "wavtopia-${service_name}" 2>/dev/null || true)
     debug_log "Build complete. Image ID: $new_docker_image_id"
-    rm "$temp_file"
-    
-    # Check if build was successful
+
     if [ -z "$new_docker_image_id" ]; then
-        echo "Error: Failed to build $service_name"
+        echo "Error: Built $service_name, but couldn't find the wavtopia-${service_name} image"
         exit 1
     fi
 }
@@ -399,6 +399,8 @@ deploy_prod() {
     echo "Deploying to production server..."
     debug_log "Starting deployment process"
     debug_log "Using Docker volumes base path: $DOCKER_VOLUMES_BASE"
+
+    check_compose_credentials
     
     check_prod_connection
 
@@ -477,8 +479,12 @@ deploy_prod() {
     
     local compose=(docker compose -f docker-compose.yml -f docker-compose.prod.yml --profile production)
 
+    # Update the other services' images (PostgreSQL, MinIO, Redis). If one
+    # can't be pulled, the server's existing copy is used: MinIO's images were
+    # removed from Docker Hub, for example. The backend and media images were
+    # pulled above, so a failure to pull them has already stopped the deploy.
     debug_log "Pulling production service images"
-    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" pull
+    DOCKER_VOLUMES_BASE="$DOCKER_VOLUMES_BASE" "${compose[@]}" pull --ignore-pull-failures
 
     # Start (only) the database, so that migrations can run before the new
     # code does: the new backend and media service may rely on schema changes
@@ -574,6 +580,76 @@ seed_prod() {
     echo "Production database seeded successfully!"
 }
 
+# Reads a variable's value from an env file as Docker Compose does, or nothing
+# if it isn't set there: the last assignment, with an optional "export"
+# prefix; a quoted value is taken as is, and an unquoted one loses a trailing
+# " # comment" and surrounding whitespace
+read_env_value() {
+    local name="$1"
+    local file="$2"
+    [ -f "$file" ] || return 0
+    local line
+    line=$(grep -E "^[[:space:]]*(export[[:space:]]+)?${name}[[:space:]]*=" "$file" | tail -n 1)
+    [ -n "$line" ] || return 0
+    local value="${line#*=}"
+    # Leading whitespace
+    value="${value#"${value%%[![:space:]]*}"}"
+    case "$value" in
+        \"*) value="${value#\"}"; value="${value%%\"*}" ;;
+        \'*) value="${value#\'}"; value="${value%%\'*}" ;;
+        *)
+            value=$(printf '%s' "$value" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')
+            ;;
+    esac
+    printf '%s\n' "$value"
+}
+
+# Docker Compose fills in the PostgreSQL, MinIO and Redis containers'
+# credentials from the root .env (or the shell environment, or the defaults in
+# docker-compose.yml), but the backend and media service get theirs from
+# .env.docker. If they differ, the services can't connect: Redis, for one,
+# takes its password from the root .env each time it starts. Only variable
+# names are printed, never values.
+check_compose_credentials() {
+    # Each name, with its default in docker-compose.yml
+    local vars=(
+        "POSTGRES_USER=wavtopia"
+        "POSTGRES_PASSWORD=wavtopia"
+        "POSTGRES_DB=wavtopia"
+        "MINIO_ROOT_USER=wavtopia"
+        "MINIO_ROOT_PASSWORD=wavtopia123"
+        "REDIS_USERNAME=wavtopia"
+        "REDIS_PASSWORD=wavtopia123"
+    )
+    local mismatched=()
+    local entry name default compose_value docker_value
+    for entry in "${vars[@]}"; do
+        name="${entry%%=*}"
+        default="${entry#*=}"
+        docker_value=$(read_env_value "$name" .env.docker)
+        # Nothing to compare if the services don't set it
+        [ -n "$docker_value" ] || continue
+        if [ -n "${!name}" ]; then
+            compose_value="${!name}"
+        else
+            compose_value=$(read_env_value "$name" .env)
+            compose_value="${compose_value:-$default}"
+        fi
+        if [ "$compose_value" != "$docker_value" ]; then
+            mismatched+=("$name")
+        fi
+    done
+
+    if [ ${#mismatched[@]} -gt 0 ]; then
+        echo "Error: these credentials differ between .env.docker and what Docker Compose"
+        echo "uses (the root .env, the shell environment or docker-compose.yml's defaults):"
+        printf '  - %s\n' "${mismatched[@]}"
+        echo "Make them match before deploying. See \".env.docker\" in docs/DEPLOYING.md."
+        exit 1
+    fi
+    debug_log "Compose credentials match .env.docker"
+}
+
 # Function to verify production volume directories
 verify_prod_volumes() {
     echo "Verifying production volume directories..."
@@ -620,6 +696,21 @@ verify_prod_volumes() {
     echo "All required volume directories exist!"
 }
 
+# Switch back to the default Docker context if a command exits (or fails)
+# while the production one is active, so later builds don't run on the server
+restore_default_context() {
+    if [ "$(docker context show 2>/dev/null)" = "wavtopia-prod" ]; then
+        echo "Switching back to the default Docker context..."
+        docker context use default >/dev/null
+    fi
+}
+
+on_exit() {
+    cleanup_tunnel
+    restore_default_context
+}
+trap on_exit EXIT
+
 # Main command execution
 case $COMMAND in
     "build-workspace")
@@ -647,6 +738,7 @@ case $COMMAND in
         docker compose --profile development up -d
         ;;
     "up-prod")
+        check_compose_credentials
         build_workspace
         build_tools
         build_media

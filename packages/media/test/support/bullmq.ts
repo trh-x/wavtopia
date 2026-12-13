@@ -30,7 +30,10 @@ export class FakeQueue<T = any> {
   jobs: FakeJob<T>[] = [];
   opts = { connection: {} };
 
-  constructor(public name: string) {
+  constructor(
+    public name: string,
+    public queueOptions: Record<string, any> = {}
+  ) {
     allQueues.push(this);
   }
 

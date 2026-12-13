@@ -1,5 +1,5 @@
 # Get the workspace image name from build args
-ARG WORKSPACE_IMAGE
+ARG WORKSPACE_IMAGE=wavtopia-workspace
 FROM ${WORKSPACE_IMAGE} AS prod-build
 
 # Create prod-build deployment for frontend build

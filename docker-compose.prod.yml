@@ -1,3 +1,17 @@
+# Restart the services when Docker restarts, unless they were stopped on
+# purpose (deploy-prod stops the backend and media service while migrating)
+services:
+  postgres:
+    restart: unless-stopped
+  minio:
+    restart: unless-stopped
+  redis:
+    restart: unless-stopped
+  media:
+    restart: unless-stopped
+  backend:
+    restart: unless-stopped
+
 volumes:
   postgres_data:
     driver: local

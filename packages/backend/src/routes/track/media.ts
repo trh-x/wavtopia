@@ -190,7 +190,7 @@ router.get(
         throw new AppError(400, "Invalid format");
       }
 
-      const isAttachment = req.query.hasOwnProperty("attachment");
+      const isAttachment = Object.prototype.hasOwnProperty.call(req.query, "attachment");
 
       // Generate a presigned URL instead of streaming
       const presignedUrl = await getFileUrl(filePath, {
@@ -256,7 +256,7 @@ router.get(
         await updateLastRequestedAt("full", track.id, format);
       }
 
-      const isAttachment = req.query.hasOwnProperty("attachment");
+      const isAttachment = Object.prototype.hasOwnProperty.call(req.query, "attachment");
 
       // Generate a presigned URL instead of streaming
       const presignedUrl = await getFileUrl(filePath, {

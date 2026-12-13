@@ -112,6 +112,24 @@ Examples:
 ./packages/media/scripts/trigger-cleanup.sh -h api.example.com -p 8080 -t 1.5 -u hours
 ```
 
+### Re-rendering a track
+
+`src/cli/rerender-track.ts` renders converted module tracks again from their
+original files, with the converter for their current original format, and
+replaces the audio of their full track and stems in place. Track and stem IDs,
+names and stats are kept, and the owner's quota is adjusted. Use it after
+correcting a track's `original_format` (for example, an S3M recorded as XM).
+
+It refuses tracks that are forks or have forks, as their audio may be shared,
+and renders whose stem count differs from the track's. Try `--dry-run` first:
+it renders and checks each track, but changes nothing. In production, run it
+in the media container:
+
+```bash
+docker --context wavtopia-prod exec wavtopia-media-1 \
+  node dist/cli/rerender-track.js --dry-run <track id>...
+```
+
 ## Development
 
 ### Prerequisites

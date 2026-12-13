@@ -2,6 +2,8 @@ import Redis from "ioredis";
 import { config } from "@wavtopia/core-storage";
 
 declare global {
+  // `declare global` needs `var` to add a property to globalThis.
+  // eslint-disable-next-line no-var
   var redisService: Redis | undefined;
 }
 

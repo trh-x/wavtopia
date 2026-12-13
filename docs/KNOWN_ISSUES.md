@@ -4,9 +4,62 @@ Issues found while the test suite was being added, but not fixed at the time,
 are listed here. When you fix one, add a test that describes the intended
 behaviour, then move it to the resolved list.
 
-There are no open issues.
+### The MinIO image can no longer be pulled
+
+`docker-compose.yml` uses `minio/minio`, which was removed from Docker Hub in
+September 2026; pulls fail with "pull access denied". Reportedly quay.io no
+longer allows anonymous pulls of it either. `deploy-prod` therefore keeps the
+copy of the image already on the server, which dates from 2025. A new server,
+or one without the image, can't start MinIO. Advisories published in 2026
+reportedly affect the last free MinIO releases, so the old image shouldn't be
+kept for long, even though MinIO's ports are bound to `127.0.0.1`.
+
+Fixing this means choosing a replacement: a maintained MinIO build from
+another registry, a MinIO image built from source, or another S3-compatible
+store (which would need its data migrated).
+
+### The backend and media service crash if MinIO isn't ready
+
+Both services connect to MinIO at startup and exit if it refuses the
+connection. `docker-compose.yml` only waits for MinIO's container to start
+(`condition: service_started`), not for MinIO to accept connections, so on a
+deploy or a server restart they can crash several times before MinIO is
+ready. In production, `restart: unless-stopped` restarts them until it is;
+without it they would stay down. A health check on MinIO with
+`condition: service_healthy`, or retrying the connection at startup, would
+fix it.
+
+### Redis rejected part of its saved data when loading it
+
+When production Redis restarted in December 2026, loading its append-only
+file logged many `NOPERM ACLs rules changed between the moment the
+transaction was accumulated and the EXEC call` errors, and skipped those
+transactions. The skipped data was old queue state from January 2026, so
+nothing current was lost, but the cause isn't known: possibly the ACL setup in
+`docker-compose.yml`'s Redis config (`user default off`, with the user created
+in the config file) interacting with how Redis replays `MULTI`/`EXEC` from the
+file. If it isn't fixed, queued jobs could be lost on a restart.
+
+### Frontend deployment isn't documented
+
+`deploy-prod` deploys only the backend and media service. DEPLOYING.md doesn't
+say how the frontend is built and deployed, and `deploy.sh` only reminds you
+to do it.
+
+### Docker Compose warns that buildx isn't installed
+
+Builds on the deploy machine log `Docker Compose is configured to build using
+Bake, but buildx isn't installed`. They work, using the classic builder.
+Installing the `docker-buildx` plugin there would remove the warning.
 
 ## Resolved
+
+### Old original files were left in the server's upload directory
+
+`/tmp/uploads` in production held 12 original files (11 modules and a cover)
+from February 2025, uploaded before the conversion job deleted local uploads
+once a track was converted. Each had an identical copy in MinIO that its
+track uses, so they were deleted in December 2026.
 
 ### SVG cover art could carry scripts
 

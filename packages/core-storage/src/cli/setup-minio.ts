@@ -22,7 +22,7 @@ async function waitForMinIO(timeoutMs = 30000): Promise<void> {
 }
 
 async function runMinIOCommand(command: string): Promise<void> {
-  const { stdout, stderr } = await execAsync(
+  const { stderr } = await execAsync(
     `docker compose exec -T minio ${command}`
   );
   if (stderr) {

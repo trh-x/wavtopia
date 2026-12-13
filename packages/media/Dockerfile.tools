@@ -1,5 +1,5 @@
 # Get the workspace image name from build args
-ARG WORKSPACE_APT_IMAGE
+ARG WORKSPACE_APT_IMAGE=wavtopia-apt-base
 FROM ${WORKSPACE_APT_IMAGE}
 
 # Install build dependencies

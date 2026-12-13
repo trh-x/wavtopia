@@ -40,6 +40,21 @@ describe("buildAttachmentContentDisposition", () => {
   });
 });
 
+describe("StorageService", () => {
+  it("doesn't log any part of the secret key", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    new StorageService({ ...config, secretKey: "Qx7-hidden-Zj4" });
+
+    const logged = JSON.stringify(log.mock.calls);
+    expect(logged).toContain("localhost");
+    expect(logged).not.toContain("secretKey");
+    // Not even its first or last characters
+    expect(logged).not.toMatch(/Qx|Z?j4/);
+    log.mockRestore();
+  });
+});
+
 describe("StorageService.getFileUrl", () => {
   it("adds a safe content-disposition for attachments using the base name", async () => {
     vi.spyOn(console, "log").mockImplementation(() => {});

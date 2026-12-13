@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useAuth } from "../contexts/AuthContext";
 import { useAuthToken } from "../hooks/useAuthToken";
 import { api } from "../api/client";
-import { Prisma } from "@wavtopia/core-storage";
+import type { Prisma } from "@wavtopia/core-storage";
 import { LoadingState } from "../components/ui/LoadingState";
 import { ErrorState } from "../components/ui/ErrorState";
 import { Button } from "../components/ui/Button";

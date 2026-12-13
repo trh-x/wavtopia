@@ -6,6 +6,7 @@
   "scripts": {
     "start": "ts-node src/index.ts",
     "build": "tsc",
+    "lint": "eslint src --ext .ts",
     "dev": "ts-node-dev --respawn src/index.ts",
     "test": "vitest run",
     "test:integration": "vitest run --config vitest.integration.config.mts",

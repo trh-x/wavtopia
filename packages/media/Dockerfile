@@ -1,6 +1,6 @@
 # Get the workspace image names from build args
-ARG WORKSPACE_IMAGE
-ARG WORKSPACE_APT_IMAGE
+ARG WORKSPACE_IMAGE=wavtopia-workspace
+ARG WORKSPACE_APT_IMAGE=wavtopia-apt-base
 
 # Build the tools image first
 FROM wavtopia-tools AS tools
