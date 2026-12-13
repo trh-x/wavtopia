@@ -60,6 +60,25 @@ Builds on the deploy machine log `Docker Compose is configured to build using
 Bake, but buildx isn't installed`. They work, using the classic builder.
 Installing the `docker-buildx` plugin there would remove the warning.
 
+### Licence download terms aren't enforced
+
+Licences have `allowsSharing`, `allowsStemSeparation` and
+`allowsStemSharing` fields, and the track page shows them (`LicenseCard`),
+but no route checks them. The download routes (`GET /:id/full.:format`,
+`GET /:id/stem/:stemId.:format` and `GET /:id/original` in
+`packages/backend/src/routes/track/media.ts`) only check that the user can
+access the track. So anyone with access can download the full track, the
+stems and the original of a track whose licence shows them as not allowed.
+In production, one track uses "All Rights Reserved", which sets all three
+to false. The only licence term that's enforced is `allowsRemixing`, which
+the fork route checks.
+
+Fixing this means deciding what each field should block, for example
+whether `allowsSharing: false` hides all downloads, or only lossless ones.
+If module tracks move to browser playback
+(`docs/plans/browser-module-playback.md`), these terms could only be
+advisory for them, because the browser has the module.
+
 ## Resolved
 
 ### Old original files were left in the server's upload directory
