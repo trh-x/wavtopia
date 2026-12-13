@@ -71,10 +71,6 @@ export function MyTracks() {
   const [selectedTracks, setSelectedTracks] = useState<Set<string>>(new Set());
   const queryClient = useQueryClient();
 
-  if (!token) {
-    return <ErrorState message="Please log in to view your tracks" />;
-  }
-
   const deleteTracksMutation = useMutation({
     mutationFn: async ({
       trackIds,
@@ -82,6 +78,9 @@ export function MyTracks() {
       trackIds: string | string[];
       isBatchDelete: boolean;
     }) => {
+      if (!token) {
+        throw new Error("Not logged in");
+      }
       await api.tracks.delete(trackIds, token);
     },
     onSuccess: (_, { isBatchDelete }) => {
@@ -119,6 +118,10 @@ export function MyTracks() {
   const handleCancelSelection = () => {
     setSelectedTracks(new Set());
   };
+
+  if (!token) {
+    return <ErrorState message="Please log in to view your tracks" />;
+  }
 
   return (
     <div className="container mx-auto px-4 py-8">
