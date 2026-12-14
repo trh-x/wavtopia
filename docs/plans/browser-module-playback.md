@@ -477,8 +477,13 @@ re-renders the production tracks, only new uploads qualify.
   up. The media service's stored stems are the same.
 - **Download counts** are recorded through the usage routes, with format
   WAV.
-- **FLAC** still converts on the media service. A FLAC encoder in the
-  browser is for later, as are zips of all stems.
+- **FLAC downloads** render in the browser too, with libFLAC 1.5.0 built to
+  WebAssembly (`wasm/flac.mjs`, 178 KB, loaded only for a FLAC). It encodes
+  as it renders, so the song is never held uncompressed. The files decode to
+  exactly the samples of the WAV render. Escape's full track takes about
+  1.8 s on a desktop. The bytes differ from the media service's FLACs
+  (FFmpeg's encoder), but the audio is the same.
+- **Later:** zips of all stems.
 - The render worker carries its own copy of the engine (2.5 MB, loaded only
   when downloading), separate from the player's AudioWorklet.
 

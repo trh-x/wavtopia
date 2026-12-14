@@ -1,11 +1,28 @@
 import { isMonoBlock, type Song } from "./engine";
+import { FlacEncoder, type FlacModule } from "./flac";
 import { SAMPLE_RATE } from "./settings";
 
 /**
- * Turning rendered audio into WAV files, the same way on the server (the
- * media service's stored audio) and in the browser (downloads), so both give
- * the same samples.
+ * Turning rendered audio into WAV and FLAC files, the same way on the server
+ * (the media service's stored audio) and in the browser (downloads), so all
+ * of them have the same samples.
  */
+
+/**
+ * Converts rendered audio (interleaved stereo floats) to 16-bit samples,
+ * clipped and rounded, keeping only the left channel if `channels` is 1
+ * (mono songs render identical channels).
+ */
+export function toPcm16(block: Float32Array, channels: 1 | 2): Int16Array {
+  const frames = block.length >> 1;
+  const out = new Int16Array(frames * channels);
+  if (channels === 2) {
+    for (let i = 0; i < block.length; i++) out[i] = toInt16(block[i]);
+  } else {
+    for (let i = 0; i < frames; i++) out[i] = toInt16(block[i * 2]);
+  }
+  return out;
+}
 
 /**
  * Collects rendered audio (interleaved stereo floats) as 16-bit PCM, as the
@@ -124,7 +141,7 @@ export function detectMono(song: Song): boolean {
   return mono;
 }
 
-export interface RenderWavOptions {
+export interface RenderOptions {
   /** Render only this channel (numbered from 0), as a stem. */
   channel?: number;
   /** Called as rendering goes, with the fraction done (0 to 1). */
@@ -132,25 +149,69 @@ export interface RenderWavOptions {
 }
 
 /**
- * Renders a song from the start as a WAV file: the full mix, or one channel.
- * The file is mono if the song is, and stereo otherwise, as the media
- * service renders them.
+ * Renders a song from the start, the full mix or one channel, as 16-bit
+ * samples, a block at a time. They're mono if the song is (as the media
+ * service renders them), and stereo otherwise. Returns the channel count.
  */
-export function renderWav(song: Song, options: RenderWavOptions = {}): Uint8Array {
+export function renderPcm16(
+  song: Song,
+  options: RenderOptions,
+  onBlock: (samples: Int16Array, channels: 1 | 2) => void
+): 1 | 2 {
   const { channel, onProgress } = options;
-  const mono = detectMono(song);
+  const channels = detectMono(song) ? 1 : 2;
   song.solo(channel ?? null);
   song.restart();
   const expected = estimatedFrames(song);
-  const pcm = new PcmCollector(mono ? 1 : 2, expected);
   let lastReport = 0;
   song.renderToEnd((block, frame) => {
-    pcm.add(block);
+    onBlock(toPcm16(block, channels), channels);
     if (onProgress && frame - lastReport >= SAMPLE_RATE * 5) {
       lastReport = frame;
       onProgress(Math.min(0.99, frame / expected));
     }
   });
   onProgress?.(1);
-  return pcm.toWav();
+  return channels;
+}
+
+/** Renders a song from the start as a WAV file (see renderPcm16). */
+export function renderWav(song: Song, options: RenderOptions = {}): Uint8Array {
+  const blocks: Int16Array[] = [];
+  let length = 0;
+  const channels = renderPcm16(song, options, (samples) => {
+    blocks.push(samples);
+    length += samples.length;
+  });
+  const all = new Int16Array(length);
+  let at = 0;
+  for (const block of blocks) {
+    all.set(block, at);
+    at += block.length;
+  }
+  return encodeWav(all, channels);
+}
+
+/**
+ * Renders a song from the start as a FLAC file (see renderPcm16), encoding as
+ * it renders, so the whole song is never held uncompressed.
+ */
+export function renderFlac(
+  song: Song,
+  flac: FlacModule,
+  options: RenderOptions = {}
+): Uint8Array {
+  let encoder: FlacEncoder | null = null;
+  try {
+    renderPcm16(song, options, (samples, channels) => {
+      encoder ??= new FlacEncoder(flac, channels);
+      encoder.add(samples);
+    });
+    // A song with no frames at all still gets a (silent) file
+    encoder ??= new FlacEncoder(flac, 2);
+    return encoder.finish();
+  } catch (error) {
+    (encoder as FlacEncoder | null)?.dispose();
+    throw error;
+  }
 }

@@ -37,10 +37,13 @@ export interface RenderRequest {
   bytes: ArrayBuffer;
   /** The channel to render alone (numbered from 0), or null for the mix. */
   channel: number | null;
+  /** The file to make. */
+  format: "wav" | "flac";
 }
 
 /** Replies from the render worker. */
 export type RenderResponse =
   | { type: "progress"; fraction: number }
-  | { type: "done"; wav: ArrayBuffer }
+  /** The finished file, in the requested format. */
+  | { type: "done"; file: ArrayBuffer }
   | { type: "error"; message: string };

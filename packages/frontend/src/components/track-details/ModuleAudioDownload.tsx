@@ -13,17 +13,28 @@ type DownloadState =
   | { status: "rendering"; fraction: number }
   | { status: "error"; message: string };
 
+type Format = RenderRequest["format"];
+
+const MIME_TYPES: Record<Format, string> = {
+  wav: "audio/wav",
+  flac: "audio/flac",
+};
+
 /** A file name for the download, from the track's title and the stem's name. */
-function wavFileName(track: Pick<Track, "title">, stem?: Pick<Stem, "name">) {
+function fileName(
+  track: Pick<Track, "title">,
+  stem: Pick<Stem, "name"> | undefined,
+  format: Format
+) {
   const name = stem ? `${track.title} - ${stem.name}` : track.title;
-  return `${name.replace(/[\\/:*?"<>|\n\r\t]/g, "_").trim() || "track"}.wav`;
+  return `${name.replace(/[\\/:*?"<>|\n\r\t]/g, "_").trim() || "track"}.${format}`;
 }
 
-function saveFile(bytes: ArrayBuffer, fileName: string) {
-  const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+function saveFile(bytes: ArrayBuffer, name: string, format: Format) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: MIME_TYPES[format] }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = fileName;
+  link.download = name;
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -32,10 +43,11 @@ function saveFile(bytes: ArrayBuffer, fileName: string) {
 }
 
 /**
- * Renders a WAV of a module track, or of one stem's channel, in a Web Worker
- * with the same engine as playback, then saves it and records the download.
+ * Renders a WAV or FLAC of a module track, or of one stem's channel, in a Web
+ * Worker with the same engine as playback, then saves it and records the
+ * download.
  */
-function useModuleWavDownload(track: Track, stem?: Stem) {
+function useModuleAudioDownload(track: Track, format: Format, stem?: Stem) {
   const { token } = useAuthToken();
   const [state, setState] = useState<DownloadState>({ status: "idle" });
   const workerRef = useRef<Worker | null>(null);
@@ -48,7 +60,7 @@ function useModuleWavDownload(track: Track, stem?: Stem) {
     setState({ status: "rendering", fraction: 0 });
     try {
       const bytes = await api.track.getModule(track.id, token);
-      const wav = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const file = await new Promise<ArrayBuffer>((resolve, reject) => {
         const worker = new RenderWorker();
         workerRef.current = worker;
         worker.onmessage = (event: MessageEvent<RenderResponse>) => {
@@ -56,7 +68,7 @@ function useModuleWavDownload(track: Track, stem?: Stem) {
           if (message.type === "progress") {
             setState({ status: "rendering", fraction: message.fraction });
           } else if (message.type === "done") {
-            resolve(message.wav);
+            resolve(message.file);
           } else {
             reject(new Error(message.message));
           }
@@ -65,6 +77,7 @@ function useModuleWavDownload(track: Track, stem?: Stem) {
         const request: RenderRequest = {
           bytes,
           channel: stem?.channel ?? null,
+          format,
         };
         worker.postMessage(request, [bytes]);
       }).finally(() => {
@@ -72,13 +85,18 @@ function useModuleWavDownload(track: Track, stem?: Stem) {
         workerRef.current = null;
       });
 
-      saveFile(wav, wavFileName(track, stem));
+      saveFile(file, fileName(track, stem, format), format);
       setState({ status: "idle" });
       api.track
-        .recordUsage(track.id, { eventType: "DOWNLOAD", format: "WAV" }, token, stem?.id)
+        .recordUsage(
+          track.id,
+          { eventType: "DOWNLOAD", format: format === "wav" ? "WAV" : "FLAC" },
+          token,
+          stem?.id
+        )
         .catch((error) => console.error("Failed to record the download:", error));
     } catch (error) {
-      console.error("Failed to render the WAV:", error);
+      console.error(`Failed to render the ${format.toUpperCase()}:`, error);
       setState({
         status: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -90,19 +108,22 @@ function useModuleWavDownload(track: Track, stem?: Stem) {
 }
 
 /**
- * A WAV download button for a module track or one of its stems, rendered in
- * the browser rather than converted by the media service.
+ * A WAV or FLAC download button for a module track or one of its stems,
+ * rendered in the browser rather than converted by the media service.
  */
-export function ModuleWavDownload({
+export function ModuleAudioDownload({
   track,
   stem,
+  format,
   small,
 }: {
   track: Track;
   stem?: Stem;
+  format: Format;
   small?: boolean;
 }) {
-  const { state, start } = useModuleWavDownload(track, stem);
+  const { state, start } = useModuleAudioDownload(track, format, stem);
+  const label = format.toUpperCase();
   const rendering = state.status === "rendering";
 
   return (
@@ -117,8 +138,8 @@ export function ModuleWavDownload({
       } ${state.status === "error" ? "opacity-50" : ""}`}
       title={
         state.status === "error"
-          ? `The WAV couldn't be made: ${state.message}`
-          : "Render a WAV in your browser"
+          ? `The ${label} couldn't be made: ${state.message}`
+          : `Render a ${label} in your browser`
       }
     >
       {rendering && (
@@ -145,7 +166,7 @@ export function ModuleWavDownload({
         </svg>
       )}
       <span>
-        WAV
+        {label}
         {rendering && ` ${Math.round(state.fraction * 100)}%`}
       </span>
     </button>

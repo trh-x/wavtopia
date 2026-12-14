@@ -8,7 +8,7 @@ import { useTrack } from "@/pages/TrackDetails/contexts/TrackContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { LinkButton } from "@/components/ui/LinkButton";
 import { ReplaceTrackAudio } from "./ReplaceTrackAudio";
-import { ModuleWavDownload } from "./ModuleWavDownload";
+import { ModuleAudioDownload } from "./ModuleAudioDownload";
 import { isModulePlayable } from "@/pages/TrackDetails/module-player/playable";
 
 interface AudioFileDownloadButtonProps {
@@ -26,9 +26,10 @@ function AudioFileDownloadButton({
     usePresigned: true,
   };
 
-  // A module track rendered with libopenmpt renders its WAV in the browser
-  if (format === "wav" && isModulePlayable(track)) {
-    return <ModuleWavDownload track={track} />;
+  // A module track rendered with libopenmpt renders its WAV and FLAC in the
+  // browser
+  if (isModulePlayable(track)) {
+    return <ModuleAudioDownload track={track} format={format} />;
   }
 
   const audioFileUrl =

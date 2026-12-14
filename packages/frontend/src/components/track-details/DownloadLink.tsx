@@ -4,7 +4,7 @@ import { usePresignedUrl } from "../../hooks/usePresignedUrl";
 import { styles } from "../../styles/common";
 import { useAudioFileConversion } from "../../hooks/useAudioFileConversion";
 import { Stem, Track } from "@/types";
-import { ModuleWavDownload } from "./ModuleWavDownload";
+import { ModuleAudioDownload } from "./ModuleAudioDownload";
 import { isModulePlayable } from "@/pages/TrackDetails/module-player/playable";
 
 interface DownloadLinkProps {
@@ -236,10 +236,10 @@ function StemAudioFileDownloadButton({
     usePresigned: true,
   };
 
-  // A stem of a module track rendered with libopenmpt renders its WAV in
-  // the browser, from its channel
-  if (format === "wav" && stem.channel !== null && isModulePlayable(track)) {
-    return <ModuleWavDownload track={track} stem={stem} small />;
+  // A stem of a module track rendered with libopenmpt renders its WAV and
+  // FLAC in the browser, from its channel
+  if (stem.channel !== null && isModulePlayable(track)) {
+    return <ModuleAudioDownload track={track} stem={stem} format={format} small />;
   }
 
   const audioFileUrl = format === "wav" ? stem.wavUrl : stem.flacUrl;

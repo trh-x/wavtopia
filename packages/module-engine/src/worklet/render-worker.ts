@@ -1,26 +1,31 @@
 /**
- * A Web Worker that renders a module as a WAV file, for downloads
+ * A Web Worker that renders a module as a WAV or FLAC file, for downloads
  * (`@wavtopia/module-engine/render-worker`). Send it a RenderRequest; it
  * replies with progress, then the file or an error.
  */
-import { loadEngine } from "../browser";
-import { renderWav } from "../wav";
+import { loadEngine, loadFlac } from "../browser";
+import { renderFlac, renderWav } from "../wav";
 import type { RenderRequest, RenderResponse } from "./protocol";
 
 const reply = (message: RenderResponse, transfer: Transferable[] = []) =>
   (self as unknown as Worker).postMessage(message, transfer);
 
 self.onmessage = async (event: MessageEvent<RenderRequest>) => {
-  const { bytes, channel } = event.data;
+  const { bytes, channel, format } = event.data;
   try {
-    const engine = await loadEngine();
+    const [engine, flac] = await Promise.all([
+      loadEngine(),
+      format === "flac" ? loadFlac() : null,
+    ]);
     const song = engine.load(new Uint8Array(bytes));
     try {
-      const wav = renderWav(song, {
+      const options = {
         channel: channel ?? undefined,
-        onProgress: (fraction) => reply({ type: "progress", fraction }),
-      });
-      reply({ type: "done", wav: wav.buffer as ArrayBuffer }, [wav.buffer as ArrayBuffer]);
+        onProgress: (fraction: number) => reply({ type: "progress", fraction }),
+      };
+      const file = flac ? renderFlac(song, flac, options) : renderWav(song, options);
+      const buffer = file.buffer as ArrayBuffer;
+      reply({ type: "done", file: buffer }, [buffer]);
     } finally {
       song.dispose();
     }

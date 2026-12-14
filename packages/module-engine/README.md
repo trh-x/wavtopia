@@ -47,7 +47,9 @@ song.dispose();
 - `@wavtopia/module-engine/shared` has the settings, the engine version and
   the message types, without the engine, for the page's own bundle.
 - `@wavtopia/module-engine/browser` loads the engine itself, in a page or a
-  worker.
+  worker, and the FLAC encoder (`loadFlac`).
+- `@wavtopia/module-engine/render-worker` is a Web Worker that renders a
+  WAV or FLAC file, for downloads.
 
 These entry points are TypeScript source, compiled by the bundler.
 `tsconfig.browser.json` type checks them as part of `pnpm build`.
@@ -66,6 +68,14 @@ re-rendered.
 
 `wasm/load.cjs` loads the ES module from CommonJS, which is what the media
 service compiles to.
+
+### The FLAC encoder
+
+`wasm/flac.mjs` is a FLAC encoder: libFLAC 1.5.0 (BSD licence, in
+`wasm/flac.LICENSE`) with the wrapper in `native/flac.c`. It's separate from
+the engine, so it's only loaded for a FLAC download. `renderFlac` encodes as
+it renders, so a song is never held uncompressed. Rebuild it with
+`pnpm build:flac`, which works like `build:wasm`.
 
 ## Tests
 
