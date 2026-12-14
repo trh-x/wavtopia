@@ -1,0 +1,7 @@
+types/
+
+# The root .gitignore ignores module files; these are test fixtures.
+!test/fixtures/*.mod
+!test/fixtures/*.s3m
+!test/fixtures/*.xm
+!test/fixtures/*.it

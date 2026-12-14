@@ -1,7 +1,7 @@
 # Plan: play module tracks in the browser with libopenmpt
 
-Status: phase 0 done in December 2026, apart from testing Safari. Its
-results support going ahead (see "Phase 0 results").
+Status: phase 0 done in December 2026 (Safari untested), and phase 1 done.
+Phase 2, the media service pipeline, is next.
 
 ## Goal
 
@@ -84,8 +84,8 @@ cheaper phone may be 2–3 times slower, which still leaves plenty of
 headroom for playback. No production module has 32 channels, so CPU use for
 one is estimated from the 18-channel figure: about 3% on this phone.
 
-**Still to do: Safari.** Open the spike page on an iPhone (see
-`spikes/module-engine/README.md`).
+**Safari is untested,** for lack of an iPhone. It's a risk (see "Risks"),
+to check before the player is switched on for everyone (phase 5).
 
 ## Decisions
 
@@ -351,7 +351,7 @@ which uses the existing `FeatureFlag` and `UserFeature` tables) controls
 whether the browser uses the new player, so it can be tried on your account
 before everyone else's.
 
-### Phase 0: spike (done, apart from Safari)
+### Phase 0: spike (done)
 
 Settled the unknowns before building anything (see "Phase 0 results"):
 
@@ -363,19 +363,25 @@ Settled the unknowns before building anything (see "Phase 0 results"):
 - [x] Test seeking across every production module, and choose an approach.
 - [x] Measure render speed on a desktop and on the server.
 - [x] Measure render speed and playback CPU on a phone (Pixel 6a).
-- [ ] Check that it all works in Safari on an iPhone.
+- [ ] Check that it all works in Safari on an iPhone. Skipped for lack of
+  one; see "Risks".
 
-### Phase 1: engine package
+### Phase 1: engine package (done)
 
-- `packages/module-engine`: the build script, the pinned WebAssembly binary,
-  the TypeScript wrapper and the shared settings.
-- Tests in Node:
-  - a small module in `test/fixtures` (with a licence that allows it, or
-    one written for the tests)
-  - checks of channel count, duration and mono detection
-  - a check that rendering with a channel muted removes that channel
-  - a check that rendering twice gives identical output
-- CI builds or downloads the pinned binary, so it isn't rebuilt every run.
+- `packages/module-engine`: the build script (`native/build.sh`), the pinned
+  WebAssembly build (`wasm/engine.mjs`), the TypeScript wrapper and the
+  shared settings. The build is reproducible, and it's committed, so CI and
+  development don't need Emscripten.
+- The wrapper also records seek checkpoints while rendering, and seeks with
+  a pre-roll (see "Seeking"), so the browser player can use the same code.
+- The Node entry point loads the ES module through `wasm/load.cjs`, because
+  the media service compiles to CommonJS. It works on Node 18, which the
+  production images use. The browser entry point comes with phase 3.
+- Tests in Node use two small modules written for the tests
+  (`test/fixtures/make-fixtures.mjs`). They check the channel count,
+  duration and mono detection, that muting a channel removes it from the
+  mix, that rendering is repeatable, and that seeking with a pre-roll gives
+  exactly the audio of a render from the start.
 
 ### Phase 2: media service pipeline
 
@@ -462,6 +468,10 @@ WAV/FLAC uploads, well within R2's free 10 GB. Three things need handling:
 - **Timing differences in XM.** libopenmpt's slightly different tempo means
   stored audio and playback can only match if both come from libopenmpt,
   which this plan ensures.
+- **Safari is untested.** Chrome and Firefox work, on a desktop and on
+  Android, but nothing here has run in Safari. Check on an iPhone or a Mac before phase 5 switches the player
+  on for everyone; until then the flag only shows it to chosen accounts, and
+  the MP3 fallback still works.
 - **Seeking.** See "Seeking". A seek can miss a long drone that started
   before the pre-roll, until that channel's next note. On a slow phone the
   pre-roll is shorter, so this is more likely there.

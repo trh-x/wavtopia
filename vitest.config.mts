@@ -8,6 +8,7 @@ export default defineConfig({
       "packages/core-storage/vitest.config.mts",
       "packages/backend/vitest.config.mts",
       "packages/media/vitest.config.mts",
+      "packages/module-engine/vitest.config.mts",
       "packages/frontend/vitest.config.ts",
     ],
     coverage: {
