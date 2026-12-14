@@ -34,6 +34,7 @@ A modern web platform for sharing and downloading multi-track music files. Wavto
 - Docker with Docker Compose, which runs PostgreSQL, MinIO and Redis for
   development (`pnpm services:up`)
 - FFmpeg
+- LAME, which encodes MP3s (`sudo apt-get install lame` on Ubuntu/Debian)
 - libxmp
 
 ### Module rendering

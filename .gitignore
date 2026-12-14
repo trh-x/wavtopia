@@ -12,6 +12,8 @@ dist
 **/dist
 build
 tsconfig.tsbuildinfo
+# The dev server's self-signed certificate (DEV_HTTPS)
+.dev-cert/
 
 # Environment variables
 .env
