@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Module engine spike</title>
+<style>
+  body { font: 15px/1.4 system-ui, sans-serif; margin: 1rem; max-width: 46rem; }
+  pre { background: #f4f4f4; padding: .5rem; white-space: pre-wrap; word-break: break-word; }
+  button, select { font-size: 1rem; margin: .25rem .25rem .25rem 0; padding: .4rem .7rem; }
+</style>
+<h1>Module engine spike</h1>
+<p>Pick a module, then run the tests. "Run tests" measures render speed on the
+main thread and in a Web Worker, and checks that the engine runs in an
+AudioWorklet. "Play" plays the module in an AudioWorklet and reports how much
+of each audio block's time budget rendering uses.</p>
+<p>
+  <select id="pick"></select> or <input type="file" id="file" accept=".xm,.it,.s3m,.mod">
+</p>
+<p>
+  <button id="run">Run tests</button>
+  <button id="play">Play</button>
+  <button id="stop" disabled>Stop</button>
+</p>
+<pre id="out"></pre>
+<script type="module">
+import createEngine from "./engine.mjs";
+import { Song, speedTest } from "./song.mjs";
+
+const out = document.getElementById("out");
+const log = (x) => { out.textContent += (typeof x === "string" ? x : JSON.stringify(x)) + "\n"; };
+const report = (name, data) => {
+  log(`${name}: ${JSON.stringify(data)}`);
+  fetch("result", { method: "POST", body: JSON.stringify({ name, ua: navigator.userAgent, ...data }) }).catch(() => {});
+};
+
+const pick = document.getElementById("pick");
+let list = [];
+try { list = await (await fetch("modules/")).json(); } catch {}
+for (const m of list) pick.add(new Option(m.title, m.file));
+const wanted = new URLSearchParams(location.search).get("m");
+if (wanted) pick.value = list.find((m) => m.title === wanted)?.file ?? pick.value;
+let fileBytes = null;
+document.getElementById("file").onchange = async (e) => { fileBytes = new Uint8Array(await e.target.files[0].arrayBuffer()); };
+async function bytes() {
+  if (fileBytes) return fileBytes;
+  return new Uint8Array(await (await fetch("modules/" + pick.value)).arrayBuffer());
+}
+const label = () => fileBytes ? "file" : pick.selectedOptions[0]?.text;
+
+async function runTests() {
+  const b = await bytes();
+  const name = label();
+  // Main thread
+  try {
+    const t0 = performance.now();
+    const M = await createEngine();
+    const initMs = performance.now() - t0;
+    report("main", { module: name, initMs: +initMs.toFixed(0), ...speedTest(M, b, 44100) });
+  } catch (e) { report("main", { error: String(e.stack || e) }); }
+  // Worker
+  await new Promise((resolve) => {
+    const w = new Worker("./worker.mjs", { type: "module" });
+    w.onmessage = (e) => { report("worker", { module: name, ...e.data }); w.terminate(); resolve(); };
+    w.onerror = (e) => { report("worker", { error: e.message || "worker failed to load" }); resolve(); };
+    w.postMessage({ bytes: b.buffer.slice(0), sampleRate: 44100 });
+  });
+  // AudioWorklet, offline: render 10 s and compare with the main thread.
+  try {
+    const seconds = 10, rate = 44100;
+    const ctx = new OfflineAudioContext(2, seconds * rate, rate);
+    await ctx.audioWorklet.addModule("./processor.mjs");
+    const node = new AudioWorkletNode(ctx, "module-processor", { outputChannelCount: [2], processorOptions: { bytes: b.buffer.slice(0) } });
+    const messages = [];
+    node.port.onmessage = (e) => messages.push(e.data);
+    node.connect(ctx.destination);
+    const t0 = performance.now();
+    const buf = await ctx.startRendering();
+    const ms = performance.now() - t0;
+    const M = await createEngine();
+    const ref = new Song(M, b).render(seconds * rate, rate);
+    const L = buf.getChannelData(0);
+    // The worklet starts once the engine has loaded, so allow for a delay.
+    let start = L.findIndex((v) => v !== 0), refStart = 0;
+    while (refStart < ref.length / 2 && ref[refStart * 2] === 0) refStart++;
+    let maxDiff = 0, n = 0;
+    if (start >= 0) for (let i = 0; start + i < L.length && refStart + i < ref.length / 2; i++, n++) maxDiff = Math.max(maxDiff, Math.abs(L[start + i] - ref[(refStart + i) * 2]));
+    report("audioworklet", { module: name, ok: start >= 0, messages, renderMs: +ms.toFixed(0), startDelayFrames: start - refStart, comparedFrames: n, maxDiffFromMainThread: maxDiff });
+  } catch (e) { report("audioworklet", { error: String(e.stack || e) }); }
+  log("done");
+  fetch("result", { method: "POST", body: JSON.stringify({ name: "done" }) }).catch(() => {});
+}
+
+let live = null, timer = null;
+async function play() {
+  const b = await bytes();
+  const ctx = new AudioContext({ sampleRate: 44100, latencyHint: "playback" });
+  await ctx.audioWorklet.addModule("./processor.mjs");
+  const node = new AudioWorkletNode(ctx, "module-processor", { outputChannelCount: [2], processorOptions: { bytes: b.buffer.slice(0) } });
+  node.connect(ctx.destination);
+  node.port.onmessage = (e) => {
+    if (e.data.ready) log(`playing ${label()}: ${e.data.channels} channels`);
+    else if (e.data.error) log("error: " + e.data.error);
+    else if (e.data.blocks) {
+      const budgetUs = (128 / ctx.sampleRate) * 1e6;
+      report("play", { module: label(), blocks: e.data.blocks, avgBlockUs: +e.data.avgBlockUs.toFixed(1), budgetUs: +budgetUs.toFixed(0), cpuPercentOfBudget: +((e.data.avgBlockUs / budgetUs) * 100).toFixed(1) });
+    }
+  };
+  live = { ctx, node };
+  timer = setInterval(() => node.port.postMessage("stats"), 5000);
+  document.getElementById("stop").disabled = false;
+}
+document.getElementById("run").onclick = () => runTests();
+document.getElementById("play").onclick = () => play();
+document.getElementById("stop").onclick = () => { clearInterval(timer); live?.ctx.close(); live = null; document.getElementById("stop").disabled = true; };
+if (location.hash === "#auto") runTests();
+if (location.hash === "#play") { await play(); setTimeout(() => fetch("result", { method: "POST", body: JSON.stringify({ name: "done" }) }), 12000); }
+</script>

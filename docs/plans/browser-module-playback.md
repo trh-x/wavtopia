@@ -1,6 +1,7 @@
 # Plan: play module tracks in the browser with libopenmpt
 
-Status: decisions made, December 2026. Phase 0 decides whether to go ahead.
+Status: phase 0 done in December 2026, apart from testing Safari. Its
+results support going ahead (see "Phase 0 results").
 
 ## Goal
 
@@ -31,6 +32,60 @@ In December 2026, six production modules were rendered with libopenmpt
 | Dub One, Zion Wave, Pure Evil | XM | Similar overall. libopenmpt is about 2.5 dB quieter and about 0.15–0.2% slower, and some passages differ, most in Dub One (around 2:37 and 2:59). |
 
 The XM differences sounded acceptable when listened to.
+
+## Phase 0 results
+
+The spike is in `spikes/module-engine/`. It builds libopenmpt 0.8.10 with
+Emscripten 7.0.5 into one ES module, with the wasm inlined (2.3 MB, 700 KB
+gzipped). A small C wrapper exposes channel muting. It was tested on all 25
+production modules (20 XM, 3 IT, 2 S3M).
+
+- **Runs everywhere we need.** The same file runs in Node (22 here, 18 in
+  the media container), on the main thread, in a Web Worker and in an
+  AudioWorklet, in Chrome 156 and Firefox 161. In an AudioWorklet it needs
+  two small stand-ins, because that scope has no `performance` or `crypto`
+  and the Emscripten runtime uses both. Its output there is identical to the
+  main thread's. Safari hasn't been tested.
+- **Stem rule.** A channel gets a stem if it makes any sound when played
+  alone. Stems are numbered by channel from 1 ("Track 05" is channel 5), as
+  milkycli and Schism Tracker do now. This matches the stored stems of all
+  25 tracks exactly: 279 stems, none extra and none missing.
+- **Deterministic.** Rendering a module twice gives identical output, for
+  all 25.
+- **Fast.** A full render of a 7–8 minute module takes about 0.35 s in
+  Chrome or Firefox on a desktop (about 1,350× real time), and about 1 s on
+  the production server (i7-7700, about 460×). Rendering each channel alone,
+  for waveforms, takes about 10 s per track on the server. Playing Humvee
+  (18 channels, the most in production) uses 26 µs of each 2.9 ms audio
+  block on the desktop, under 1%.
+- **Seeking needs a pre-roll.** See "Seeking" for the details. libopenmpt's
+  own seek drops notes that were keyed off but are still ringing, so the
+  player jumps to a point well before the target and renders forward from
+  there. That matches a straight-through render in all but a handful of
+  1,952 test seeks.
+- **Durations differ slightly.** For most XMs, libopenmpt's duration is
+  about 0.5 s longer than the stored one, and for three (Baseline, Cable and
+  You're Mine) about 5 s longer. The new pipeline takes the duration from
+  libopenmpt, so the waveform, MP3 and player will agree.
+
+**Phone (Pixel 6a, Chrome 151).** Everything works, including the
+AudioWorklet, whose output again matches the main thread's exactly:
+
+- Humvee renders in about 0.9 s on the main thread or in a Worker, about
+  520× real time, and one channel alone in about 0.3 s.
+- Playing it uses 40–47 µs of each 2.9 ms audio block, about 1.5%.
+- Loading the engine takes 40–90 ms.
+
+So a 30 s pre-roll takes about 60 ms on this phone, and the 100 ms budget
+allows a pre-roll of about 50 s. Rendering a whole song from the start
+(about 0.9 s) is too slow to do on every seek, which is why the pre-roll
+length adapts to the device. The Pixel 6a is a 2022 phone; an older or
+cheaper phone may be 2–3 times slower, which still leaves plenty of
+headroom for playback. No production module has 32 channels, so CPU use for
+one is estimated from the 18-channel figure: about 3% on this phone.
+
+**Still to do: Safari.** Open the spike page on an iPhone (see
+`spikes/module-engine/README.md`).
 
 ## Decisions
 
@@ -64,11 +119,11 @@ The XM differences sounded acceptable when listened to.
     format.
 11. **Forks of module tracks:** the player mixes module channels with
     uploaded audio stems (see "Forks"). Forks don't get rendered stem files.
-12. **Seeking:** a row table worked out when the track is processed, so a
-    seek lands exactly where the waveform shows (see "Seeking"). This
-    depends on phase 0 showing that jumping to a row restores the same state
-    as playing up to it. If it doesn't, the fallback is libopenmpt's own
-    seeking.
+12. **Seeking:** jump to a checkpoint well before the target, then render
+    forward to the exact sample (see "Seeking"). The checkpoints are worked
+    out when the track is processed, so a seek lands exactly where the
+    waveform shows. Phase 0 changed this from a plain row table, because
+    jumping to a row drops notes that are still ringing.
 13. **Removing the old stems:** the old stem files are deleted once you've
     tested the new player and are happy with it, not after a fixed period.
 
@@ -94,6 +149,11 @@ WebAssembly build that we build ourselves:
   libopenmpt builds for WebAssembly with `make CONFIG=emscripten`. To run
   inside an AudioWorklet it needs `WASM_ASYNC_COMPILATION=0`, `MODULARIZE`,
   `EXPORT_ES6` and `SINGLE_FILE`.
+- **Build:** the phase 0 build script (`spikes/module-engine/build.sh`)
+  pins libopenmpt 0.8.10 and the `emscripten/emsdk:7.0.5` image, checks the
+  source tarball's SHA-256, and builds with `-O2` rather than libopenmpt's
+  default `-Oz`. In an AudioWorklet, the engine needs stand-ins for
+  `performance` and `crypto`; the spike's `browser/processor.mjs` has them.
 - **Interface:**
   - load a module
   - read its channel count, duration and whether it's mono
@@ -114,12 +174,10 @@ The module conversion job changes as follows:
 1. Render the full mix with libopenmpt. Encode it as a VBR MP3 (mono if the
    module is mono), and make its waveform and duration.
 2. Render each channel alone, only to make its waveform and check whether it
-   has any sound. The rendered channel audio is then discarded. Which
-   channels get a stem needs a rule of our own. Today milkycli and Schism
-   Tracker decide which channels get a file (Escape has 16 channels but 14
-   stems), and nothing in our code removes silent ones. The rule could be
-   "channels with at least one note" or "channels above a level threshold";
-   phase 0 works out which matches today's stems.
+   has any sound. The rendered channel audio is then discarded. A channel
+   gets a stem if any sample of it alone is non-zero, which matches today's
+   stems exactly (see "Phase 0 results"). While rendering the full mix, also
+   record the seek checkpoints (see "Seeking").
 3. Create a `Stem` row for each channel that has sound, recording its channel
    number. These rows have no audio URL.
 
@@ -187,46 +245,65 @@ under "Migrations that need this".
 
 A tracker module isn't a recording, so a player can't just jump to a point
 in a file. When you seek, the sound at that point can depend on notes,
-volume slides and effects that started earlier. libopenmpt handles this by
-running the song's pattern logic from the start up to the seek point,
-without rendering audio, so channel state is restored.
+volume slides and effects that started earlier. libopenmpt handles most of
+this by running the song's pattern logic from the start up to the seek
+point, without rendering audio, so channel state is restored.
 
-**What a test showed.** In December 2026, libopenmpt 0.7.13 sought to 4
-points in each of Dub One, Pure Evil, Clinical Rhythmz and Escape (16 seeks
-in all). The results were compared with a straight-through render:
+An earlier test of 16 seeks, with libopenmpt 0.7.13, suggested this
+restored notes that started before the seek point. Phase 0 tested far more
+seeks and found the exceptions.
 
-- **Notes started before the seek point kept playing.** The level in the half
-  second after each seek was within 0.1 dB of the straight-through render in
-  15 of the 16 cases. The other case, in Dub One, was within 1.2 dB. Where
-  the two renders could be lined up, they matched closely (errors of -20 to
-  -40 dB). Turning `seek.sync_samples` on or off made no difference in these
-  cases.
-- **The position is off by up to a row.** libopenmpt starts playing at the
-  start of a row. The audio after a seek lined up with the straight-through
-  render at a point up to about 100 ms away from the position libopenmpt
-  reported. That's roughly one row at these tempos. The stored waveforms and
-  the full-track MP3 come from straight-through renders, so a seek can play
-  audio up to a row away from what the waveform shows at the playhead.
+**What phase 0 found.** In December 2026, libopenmpt 0.8.10 sought to a
+point every 5 seconds in all 25 production modules (1,952 seeks). Each seek
+was compared with a straight-through render over the following 10 seconds,
+lined up exactly by the row the seek landed on:
 
-These were only 16 seeks. A forum report describes a long sample that
-didn't play after a seek, which `seek.sync_samples` fixed. Pattern loops and
-other unusual effects haven't been tested.
+| Seek method | Seeks with a passage 3 dB or more off | Seeks missing a sound | Seeks identical to the sample |
+|---|---|---|---|
+| libopenmpt's seek (`set_position_seconds`) | 187 | 49 | 129 |
+| Jump to the row (`set_position_order_row`) | 210 | 52 | 115 |
+| Jump to a row 5 s earlier, render forward | 40 | 8 | 1,447 |
+| Jump to a row 30 s earlier, render forward | 14 | 3 | 1,637 |
+| Render from the start | 2 | 0 | 1,789 |
 
-**Chosen approach: a row table.** When the media service renders the
-full track, it also records the sample position where each row starts
-(libopenmpt reports the current order and row as it renders). The table is
-stored with the track: a few thousand numbers. To seek, the player finds the
-last row that starts before the target, jumps to it with
-`set_position_order_row`, then renders and throws away the samples up to
-the exact target. Seeks then land on the same timeline as the waveform and
-the MP3, to the sample, as long as jumping to a row restores the same state
-as playing up to it. Phase 0 checks this on every production module.
+- **libopenmpt's seek drops notes that were keyed off but still ring.** In
+  every case of missing sound that was looked at, a note was keyed off
+  (`===`) a row after it started, but its instrument has a long release, so
+  it keeps sounding for many seconds. In Cable, an F-3 at 0:00 drones
+  through the whole first section. After a seek, those notes are silent
+  until the channel plays its next note.
+- **Rendering forward from earlier fixes it.** Rendering is deterministic,
+  so starting earlier and rendering up to the target restores everything
+  that started after the earlier point. The remaining 3 misses with a 30 s
+  pre-roll are in Cable, whose drone started more than 30 s before. The
+  other differences are a few short passages slightly louder or quieter,
+  where two sounds overlap slightly out of phase.
+- **libopenmpt's position clock drifts.** The position libopenmpt reports
+  drifts from the rendered audio by about 0.015%, up to about 60 ms by the
+  end of a song. The playhead must come from counting rendered samples, not
+  from that clock.
+- **It's cheap.** On a desktop, a 30 s pre-roll takes 29 ms (median, 81 ms at
+  most), and rendering from the start up to 570 ms.
 
-**Fallback, if phase 0 rules the row table out.** Use libopenmpt's own seeking and move the playhead
-to the position it reports. This needs no stored data, but the playhead can
-be up to a row away from the waveform. That matters more for forks, whose
-audio stems play on the straight-through timeline and would be up to a row
-out of step with the module channels after a seek.
+**Chosen approach: checkpoints and a pre-roll.**
+
+- When the media service renders the full mix, it records a checkpoint
+  every 10 seconds: the order and row starting there, and the sample where
+  that row starts. These are stored with the track's waveform data, a few
+  dozen numbers. Rendering is deterministic, so the browser's engine
+  reproduces those positions exactly, as long as both use the same engine
+  version (`Track.renderEngine`).
+- To seek, the player picks the latest checkpoint at least P seconds before
+  the target, jumps to it with `set_position_order_row`, and renders
+  silently up to the exact target sample. Then it plays from there, so the
+  audio lines up with the waveform and the MP3 to the sample.
+- P is as long as the device can render in about 100 ms, measured as it
+  plays, and at least 30 s. On a desktop this means rendering from the start
+  in most songs. Seeking to a point within P seconds of the start simply
+  renders from the start.
+- Long drones that started before the pre-roll can still be missing. That's
+  rare, it's the same limitation every tracker player has, and the channel
+  comes back with its next note.
 
 ### Frontend: downloads
 
@@ -274,25 +351,19 @@ which uses the existing `FeatureFlag` and `UserFeature` tables) controls
 whether the browser uses the new player, so it can be tried on your account
 before everyone else's.
 
-### Phase 0: spike (1–2 days)
+### Phase 0: spike (done, apart from Safari)
 
-Settle the unknowns before building anything:
+Settled the unknowns before building anything (see "Phase 0 results"):
 
-- Build libopenmpt (0.7.x or 0.8.x) for WebAssembly with the interactive
-  extension exported. Check that one build runs in Node, in a Web Worker and
-  in an AudioWorklet.
-- Check that rendering one channel alone matches today's stem split. Today's
-  stems are named by channel (milkycli `-multi-track`, Schism Tracker
-  `%c`). Map each production track's stems to channel numbers, and work out
-  the rule that decides which channels get a stem (see "Media service").
-- Test seeking across every production module (see "Seeking"): seek every
-  few seconds and compare the result with a straight-through render. That
-  includes the row-table approach, and modules with pattern loops and long
-  samples.
-- Measure render speed on a mid-range phone and on the server.
-- Measure CPU use while playing a 32-channel module on a phone.
-
-The spike's result decides whether to go ahead.
+- [x] Build libopenmpt for WebAssembly with the interactive extension
+  exported, and check that one build runs in Node, in a Web Worker and in an
+  AudioWorklet (Chrome and Firefox).
+- [x] Work out the rule that decides which channels get a stem, and check
+  it against every production track's stems.
+- [x] Test seeking across every production module, and choose an approach.
+- [x] Measure render speed on a desktop and on the server.
+- [x] Measure render speed and playback CPU on a phone (Pixel 6a).
+- [ ] Check that it all works in Safari on an iPhone.
 
 ### Phase 1: engine package
 
@@ -391,8 +462,9 @@ WAV/FLAC uploads, well within R2's free 10 GB. Three things need handling:
 - **Timing differences in XM.** libopenmpt's slightly different tempo means
   stored audio and playback can only match if both come from libopenmpt,
   which this plan ensures.
-- **Seeking.** See "Seeking". Without the row table, a seek can land up to
-  about 100 ms away from where the waveform shows.
+- **Seeking.** See "Seeking". A seek can miss a long drone that started
+  before the pre-roll, until that channel's next note. On a slow phone the
+  pre-roll is shorter, so this is more likely there.
 - **Download counts are easier to inflate.** They're reported by the
   browser after it renders a download, not recorded by the server as it
   serves a file.
