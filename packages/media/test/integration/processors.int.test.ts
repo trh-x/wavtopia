@@ -32,7 +32,8 @@ import { trackDeletionProcessor } from "../../src/services/queue/track-deletion-
 import { fileCleanupProcessor } from "../../src/services/queue/file-cleanup-queue";
 import { createJob } from "../support/bullmq";
 import { createWav, sine } from "../support/wav";
-import { fakeConverters, fakeStorage } from "./fakes";
+import { fakeConverters, fakeStorage, moduleFixture } from "./fakes";
+import { convertModuleChannelToWAV } from "../../src/services/module-converter";
 import {
   createStem,
   createTrack,
@@ -55,28 +56,84 @@ async function getTrack(id: string) {
 describe("trackConversionProcessor", () => {
   it("converts a module, charges whole seconds of quota and removes the local upload", async () => {
     const user = await createUser();
-    const original = createUpload("song.xm", "XM");
-    const track = await createTrack(user, { originalUrl: original });
+    const original = createUpload("song.mod", moduleFixture("four.mod"));
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: original,
+    });
 
     await trackConversionProcessor(createJob({ trackId: track.id }) as any);
 
     const updated = await getTrack(track.id);
     expect(updated.originalUrl).toMatch(/^originals\//);
     expect(updated.fullTrackMp3Url).toMatch(/^tracks\//);
-    expect(updated.duration).toBeCloseTo(3.5);
-    expect(updated.stems).toHaveLength(2);
-    // Each of 3.5, 3.5 and 3.2 is rounded up (the quota columns are integers)
-    expect(updated.totalQuotaSeconds).toBe(12);
-    expect(updated.fullTrackQuotaSeconds).toBe(4);
-    expect(updated.stems.map((stem) => stem.quotaSeconds)).toEqual([4, 4]);
-    expect((await getUser(user.id)).currentUsedQuotaSeconds).toBe(12);
+    expect(updated.duration).toBeCloseTo(15.46, 1);
+    // A stem for each channel with sound: four.mod's third is empty
+    expect(
+      updated.stems.map((stem) => [stem.index, stem.name, stem.channel])
+    ).toEqual([
+      [0, "Track 01", 0],
+      [1, "Track 02", 1],
+      [2, "Track 04", 3],
+    ]);
+    // 15.46 seconds is rounded up (the quota columns are integers), for the
+    // full track and each stem
+    expect(updated.totalQuotaSeconds).toBe(64);
+    expect(updated.fullTrackQuotaSeconds).toBe(16);
+    expect(updated.stems.map((stem) => stem.quotaSeconds)).toEqual([16, 16, 16]);
+    expect((await getUser(user.id)).currentUsedQuotaSeconds).toBe(64);
     expect(uploadExists(original)).toBe(false);
+  });
+
+  it("records how the module was rendered, for the browser player", async () => {
+    const user = await createUser();
+    const original = createUpload("song.mod", moduleFixture("four.mod"));
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: original,
+    });
+
+    await trackConversionProcessor(createJob({ trackId: track.id }) as any);
+
+    const updated = await getTrack(track.id);
+    expect(updated.renderEngine).toMatch(/^libopenmpt-0\.8\.10\+/);
+    // A checkpoint about every 10 seconds, at the start of a row
+    const checkpoints = updated.seekCheckpoints as {
+      order: number;
+      row: number;
+      frame: number;
+    }[];
+    expect(checkpoints).toHaveLength(1);
+    expect(checkpoints[0].frame).toBeGreaterThanOrEqual(441000);
+    expect(checkpoints[0].frame).toBeLessThan(441000 + 0.12 * 44100);
+  });
+
+  it("renders a mono module's audio in mono", async () => {
+    const user = await createUser();
+    const original = createUpload("song.s3m", moduleFixture("mono.s3m"));
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.S3M,
+      originalUrl: original,
+    });
+
+    await trackConversionProcessor(createJob({ trackId: track.id }) as any);
+
+    // The WAVs encoded as MP3s (the full track, then each stem) have one
+    // channel
+    const wavChannels = fakeConverters.convertWAVToMP3.mock.calls.map(
+      ([wav]) => (wav as Buffer).readUInt16LE(22)
+    );
+    expect(wavChannels).toEqual([1, 1, 1, 1]);
+    expect((await getTrack(track.id)).stems).toHaveLength(3);
   });
 
   it("keeps the local upload and removes partial uploads when it fails, so it can be retried", async () => {
     const user = await createUser();
-    const original = createUpload("song.xm", "XM");
-    const track = await createTrack(user, { originalUrl: original });
+    const original = createUpload("song.mod", moduleFixture("four.mod"));
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: original,
+    });
     fakeConverters.convertModuleToWAV.mockRejectedValueOnce(
       new Error("conversion failed")
     );
@@ -96,8 +153,11 @@ describe("trackConversionProcessor", () => {
 
   it("rolls back the track update if the quota update fails", async () => {
     const user = await createUser();
-    const original = createUpload("song.xm");
-    const track = await createTrack(user, { originalUrl: original });
+    const original = createUpload("song.mod", moduleFixture("four.mod"));
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: original,
+    });
     coreStorage.updateUserStorage.mockRejectedValueOnce(new Error("db error"));
 
     await expect(
@@ -677,7 +737,7 @@ describe("audioFileConversionProcessor", () => {
 
   it("converts S3M modules", async () => {
     const user = await createUser();
-    fakeStorage.objects.set("originals/song.s3m", Buffer.from("SCRM"));
+    fakeStorage.objects.set("originals/song.s3m", moduleFixture("mono.s3m"));
     const track = await createTrack(user, {
       originalFormat: SourceFormat.S3M,
       originalUrl: "originals/song.s3m",
@@ -691,6 +751,45 @@ describe("audioFileConversionProcessor", () => {
     expect((await getTrack(track.id)).wavConversionStatus).toBe(
       AudioFileConversionStatus.COMPLETED
     );
+  });
+
+  it("renders a module stem from its channel", async () => {
+    const user = await createUser();
+    const module = moduleFixture("four.mod");
+    fakeStorage.objects.set("originals/song.mod", module);
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: "originals/song.mod",
+    });
+    // A stem with its channel recorded, and one from before channels were,
+    // which is matched by its name
+    const recorded = await createStem(track, { name: "Track 04", channel: 3 });
+    const named = await createStem(track, { name: "Track 02" });
+
+    for (const stem of [recorded, named]) {
+      await audioFileConversionProcessor(
+        createJob({
+          trackId: track.id,
+          type: "stem",
+          stemId: stem.id,
+          format: "wav",
+        }) as any
+      );
+    }
+
+    expect(fakeConverters.convertModuleToWAV).not.toHaveBeenCalled();
+    expect(fakeConverters.convertAudioToFormat.mock.calls).toEqual([
+      [await convertModuleChannelToWAV(module, 3), "wav"],
+      [await convertModuleChannelToWAV(module, 1), "wav"],
+    ]);
+    const stems = await prisma.stem.findMany({
+      where: { trackId: track.id },
+      orderBy: { index: "asc" },
+    });
+    expect(stems.map((stem) => stem.wavConversionStatus)).toEqual([
+      AudioFileConversionStatus.COMPLETED,
+      AudioFileConversionStatus.COMPLETED,
+    ]);
   });
 
   it("only marks the conversion as failed on the final attempt", async () => {

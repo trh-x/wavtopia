@@ -2,6 +2,7 @@ import { Job, Worker } from "bullmq";
 import { convertModuleToWAV } from "../module-converter";
 import { processFullTrack, processStem } from "../track-audio";
 import {
+  Prisma,
   config,
   deleteLocalFile,
   updateUserStorage,
@@ -127,10 +128,8 @@ export async function trackConversionProcessor(job: Job<TrackConversionJob>) {
 
     // Convert module to WAV
     console.log("Converting module to WAV...");
-    const { fullTrackWavBuffer, stems } = await convertModuleToWAV(
-      originalFile.buffer,
-      track.originalFormat
-    );
+    const { fullTrackWavBuffer, stems, checkpoints, renderEngine } =
+      await convertModuleToWAV(originalFile.buffer);
     console.log("Module conversion complete. Stems:", stems.length);
 
     const {
@@ -167,6 +166,8 @@ export async function trackConversionProcessor(job: Job<TrackConversionJob>) {
           fullTrackMp3Url,
           waveformData,
           duration,
+          renderEngine,
+          seekCheckpoints: checkpoints as unknown as Prisma.InputJsonValue,
           coverArt: coverArtUrl,
           mp3SizeBytes,
           totalQuotaSeconds,

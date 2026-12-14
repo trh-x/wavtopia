@@ -133,6 +133,13 @@ model Track {
   isFlacSource          Boolean                    @default(false) @map("is_flac_source")
   waveformData          Float[]                    @map("waveform_data")
   duration              Float?                     @map("duration") // Duration in seconds
+  // For a module track: the engine build (module-engine's ENGINE_VERSION)
+  // that rendered its stored audio and waveforms. Null for tracks rendered by
+  // milkycli and Schism Tracker, and for audio uploads.
+  renderEngine          String?                    @map("render_engine")
+  // Seek checkpoints recorded by that render, about every 10 seconds: an array
+  // of { order, row, frame }. See module-engine's Song.seek.
+  seekCheckpoints       Json?                      @map("seek_checkpoints")
   coverArt              String?                    @map("cover_art")
   metadata              Json?
   isPublic              Boolean                    @default(false) @map("is_public")
@@ -300,6 +307,10 @@ model Stem {
   flacUrl               String?                    @map("flac_url")
   waveformData          Float[]                    @map("waveform_data")
   duration              Float?                     @map("duration") // Duration in seconds
+  // The module channel this stem plays, numbered from 0 (so "Track 05" is
+  // channel 4). Null for stems made from uploaded audio, and for stems
+  // rendered before channels were recorded.
+  channel               Int?                       @map("channel")
   // The quota charged to the track's owner for this stem's audio. 0 for a
   // stem copied from the upstream track of a fork, which the forking user
   // wasn't charged for.

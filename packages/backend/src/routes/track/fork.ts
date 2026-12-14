@@ -176,6 +176,8 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
           fullTrackFlacUrl: sourceTrack.fullTrackFlacUrl,
           waveformData: sourceTrack.waveformData,
           duration: sourceTrack.duration,
+          renderEngine: sourceTrack.renderEngine,
+          seekCheckpoints: sourceTrack.seekCheckpoints ?? Prisma.DbNull,
           coverArt: sourceTrack.coverArt,
           metadata: sourceTrack.metadata as Prisma.InputJsonValue,
           isPublic: data.isPublic,
@@ -214,6 +216,7 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
             flacUrl: stem.flacUrl,
             waveformData: stem.waveformData,
             duration: stem.duration,
+            channel: stem.channel,
             trackId: forkedTrack.id,
             // Copy size tracking but reset conversion status
             mp3SizeBytes: stem.mp3SizeBytes,

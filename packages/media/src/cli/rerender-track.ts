@@ -2,8 +2,9 @@ import "dotenv/config";
 import { rerenderTrack } from "../services/rerender-track";
 import { prisma } from "../services/queue/common";
 
-// Renders converted module tracks again from their original files, replacing
-// the audio of their full track and stems. See rerenderTrack for the checks.
+// Renders converted module tracks again from their original files with
+// libopenmpt, replacing the audio of their full track and stems. See
+// rerenderTrack for how stems are matched and the checks.
 //
 // Usage, in the media container:
 //   node dist/cli/rerender-track.js [--dry-run] <track id>...
@@ -22,13 +23,21 @@ async function main(args: string[]): Promise<number> {
   for (const trackId of trackIds) {
     try {
       const result = await rerenderTrack(trackId, { dryRun });
+      const stems = [
+        `${result.stemsUpdated} stems updated`,
+        result.stemsAdded.length > 0 && `added ${result.stemsAdded.join(", ")}`,
+        result.stemsUnmatched.length > 0 &&
+          `no sound in the new render, so left as they were: ${result.stemsUnmatched.join(", ")}`,
+      ]
+        .filter(Boolean)
+        .join("; ");
       if (result.dryRun) {
         console.log(
-          `OK (dry run) "${result.title}" (${trackId}): renders as ${result.originalFormat} with ${result.stemCount} stems, matching the track; nothing was changed`
+          `OK (dry run) "${result.title}" (${trackId}): ${stems}; nothing was changed`
         );
       } else {
         console.log(
-          `Done "${result.title}" (${trackId}): ${result.stemCount} stems, duration ${result.previousDuration}s -> ${result.newDuration}s, quota change ${result.quotaSecondsChange}s`
+          `Done "${result.title}" (${trackId}): ${stems}; duration ${result.previousDuration}s -> ${result.newDuration}s, quota change ${result.quotaSecondsChange}s`
         );
       }
     } catch (error) {

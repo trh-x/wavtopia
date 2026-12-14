@@ -5,23 +5,27 @@ import {
 } from "@wavtopia/core-storage";
 import { prisma } from "../../src/services/queue/common";
 import { rerenderTrack } from "../../src/services/rerender-track";
-import { fakeConverters, fakeStorage } from "./fakes";
+import { fakeConverters, fakeStorage, moduleFixture } from "./fakes";
 import { createStem, createTrack, createUpload, createUser } from "./factories";
 
-const ORIGINAL = "originals/1-song.S3M";
+const ORIGINAL = "originals/1-four.mod";
+// four.mod's length, which its full track and each stem render to
+const SECONDS = 15.46;
 
 /**
- * A converted S3M track, mislabelled as it was before its format was fixed,
- * with two stems (the fake converter renders two) and some cached WAV/FLAC
- * files. Its owner was charged 19 seconds for it: less than its parts' charges
- * add up to (20), as older tracks charged with different rounding are in
- * production. totalQuotaSeconds is what deleting the track refunds.
+ * A converted module track rendered by the old tools, with stems for channels
+ * 1 and 2 (four.mod also has sound on channel 4) and some cached WAV/FLAC
+ * files. "Track 01" has no recorded channel, as stems rendered before
+ * channels were recorded don't. Its owner was charged 19 seconds for it: less
+ * than its parts' charges add up to (20), as older tracks charged with
+ * different rounding are in production. totalQuotaSeconds is what deleting
+ * the track refunds.
  */
 async function createConvertedTrack(
   overrides: Parameters<typeof createTrack>[1] = {}
 ) {
   const user = await createUser({ currentUsedQuotaSeconds: 100 });
-  fakeStorage.objects.set(ORIGINAL, Buffer.from("SCRM module"));
+  fakeStorage.objects.set(ORIGINAL, moduleFixture("four.mod"));
   for (const key of [
     "tracks/old_full.mp3",
     "tracks/old_full.flac",
@@ -32,7 +36,7 @@ async function createConvertedTrack(
     fakeStorage.objects.set(key, Buffer.from("old"));
   }
   const track = await createTrack(user, {
-    originalFormat: SourceFormat.S3M,
+    originalFormat: SourceFormat.MOD,
     originalUrl: ORIGINAL,
     fullTrackMp3Url: "tracks/old_full.mp3",
     fullTrackFlacUrl: "tracks/old_full.flac",
@@ -55,6 +59,7 @@ async function createConvertedTrack(
     }),
     await createStem(track, {
       name: "Track 02",
+      channel: 1,
       mp3Url: "stems/old_2.mp3",
       duration: 5,
       quotaSeconds: 5,
@@ -71,35 +76,42 @@ async function loadTrack(trackId: string) {
 }
 
 describe("rerenderTrack", () => {
-  it("replaces the full track and stems' audio in place, rendered with the track's format", async () => {
+  it("replaces the audio in place with a libopenmpt render, matching stems by channel", async () => {
     const { user, track, stems } = await createConvertedTrack();
 
     const result = await rerenderTrack(track.id);
 
-    // Rendered from the original, with the converter for its format
     expect(fakeConverters.convertModuleToWAV).toHaveBeenCalledWith(
-      Buffer.from("SCRM module"),
-      SourceFormat.S3M
+      moduleFixture("four.mod")
     );
 
     const updated = await loadTrack(track.id);
     expect(updated.fullTrackMp3Url).not.toBe("tracks/old_full.mp3");
     expect(fakeStorage.objects.has(updated.fullTrackMp3Url!)).toBe(true);
-    expect(updated.duration).toBeCloseTo(3.5, 1);
+    expect(updated.duration).toBeCloseTo(SECONDS, 1);
     expect(updated.waveformData.length).toBeGreaterThan(0);
+    // How it was rendered, for the browser player
+    expect(updated.renderEngine).toMatch(/^libopenmpt-/);
+    expect(updated.seekCheckpoints).toEqual([
+      { order: expect.any(Number), row: expect.any(Number), frame: expect.any(Number) },
+    ]);
     // The cached FLAC was rendered from the previous audio
     expect(updated.fullTrackFlacUrl).toBeNull();
     expect(updated.flacConversionStatus).toBe(
       AudioFileConversionStatus.NOT_STARTED
     );
 
-    // The same stems, with their names and stats, but new audio
-    expect(updated.stems.map((stem) => stem.id)).toEqual(
+    // The same stems, with their names and stats, but new audio; and a new
+    // stem for channel 4, which had none
+    expect(updated.stems.map((stem) => stem.id).slice(0, 2)).toEqual(
       stems.map((stem) => stem.id)
     );
-    expect(updated.stems.map((stem) => stem.name)).toEqual([
-      "Track 01",
-      "Track 02",
+    expect(
+      updated.stems.map((stem) => [stem.index, stem.name, stem.channel])
+    ).toEqual([
+      [0, "Track 01", 0],
+      [1, "Track 02", 1],
+      [2, "Track 04", 3],
     ]);
     expect(updated.stems[0].totalPlays).toBe(7);
     for (const stem of updated.stems) {
@@ -109,20 +121,23 @@ describe("rerenderTrack", () => {
       expect(stem.wavConversionStatus).toBe(
         AudioFileConversionStatus.NOT_STARTED
       );
+      expect(stem.duration).toBeCloseTo(SECONDS, 1);
     }
-    expect(updated.stems.map((stem) => stem.duration)).toEqual([
-      expect.closeTo(3.5, 1),
-      expect.closeTo(3.2, 1),
-    ]);
+    expect(result).toMatchObject({
+      stemsUpdated: 2,
+      stemsAdded: ["Track 04"],
+      stemsUnmatched: [],
+    });
 
-    // Charged for the new audio (4 + 4 + 4 seconds) instead of what was
-    // charged for the old (19, its totalQuotaSeconds)
-    expect(updated.fullTrackQuotaSeconds).toBe(4);
-    expect(updated.stems.map((stem) => stem.quotaSeconds)).toEqual([4, 4]);
-    expect(updated.totalQuotaSeconds).toBe(12);
-    expect(result.quotaSecondsChange).toBe(-7);
+    // Charged for the new audio (16 seconds each for the full track and 3
+    // stems) instead of what was charged for the old (19, its
+    // totalQuotaSeconds)
+    expect(updated.fullTrackQuotaSeconds).toBe(16);
+    expect(updated.stems.map((stem) => stem.quotaSeconds)).toEqual([16, 16, 16]);
+    expect(updated.totalQuotaSeconds).toBe(64);
+    expect(result.quotaSecondsChange).toBe(45);
     const owner = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
-    expect(owner.currentUsedQuotaSeconds).toBe(93);
+    expect(owner.currentUsedQuotaSeconds).toBe(145);
 
     // The previous audio is deleted, and the original kept
     expect(fakeStorage.deleted.sort()).toEqual([
@@ -142,24 +157,44 @@ describe("rerenderTrack", () => {
 
     const result = await rerenderTrack(track.id, { dryRun: true });
 
-    expect(result).toMatchObject({ dryRun: true, stemCount: 2 });
+    expect(result).toMatchObject({
+      dryRun: true,
+      stemsUpdated: 2,
+      stemsAdded: ["Track 04"],
+      stemsUnmatched: [],
+    });
     expect(fakeConverters.convertModuleToWAV).toHaveBeenCalled();
     expect(await loadTrack(track.id)).toEqual(before);
     expect([...fakeStorage.objects.keys()].sort()).toEqual(objectsBefore);
     expect(fakeStorage.deleted).toEqual([]);
   });
 
-  it("refuses a render whose stem count differs from the track's", async () => {
+  it("leaves a stem whose channel has no sound in the new render as it was", async () => {
     const { track } = await createConvertedTrack();
-    await createStem(track, { name: "Track 03", mp3Url: "stems/old_3.mp3" });
-    const before = await loadTrack(track.id);
+    fakeStorage.objects.set("stems/old_3.mp3", Buffer.from("old"));
+    // four.mod's channel 3 is empty
+    const silent = await createStem(track, {
+      name: "Track 03",
+      mp3Url: "stems/old_3.mp3",
+      duration: 5,
+      quotaSeconds: 5,
+      totalPlays: 2,
+    });
 
-    await expect(rerenderTrack(track.id)).rejects.toThrow(
-      "The render has 2 stems, but track"
-    );
+    const result = await rerenderTrack(track.id);
 
-    expect(await loadTrack(track.id)).toEqual(before);
-    expect(fakeConverters.convertWAVToMP3).not.toHaveBeenCalled();
+    expect(result.stemsUnmatched).toEqual(["Track 03"]);
+    expect(result.stemsAdded).toEqual(["Track 04"]);
+    const kept = await prisma.stem.findUniqueOrThrow({ where: { id: silent.id } });
+    expect(kept).toMatchObject({
+      mp3Url: "stems/old_3.mp3",
+      quotaSeconds: 5,
+      totalPlays: 2,
+      channel: null,
+    });
+    expect(fakeStorage.objects.has("stems/old_3.mp3")).toBe(true);
+    // Its charge stays in the track's total
+    expect((await loadTrack(track.id)).totalQuotaSeconds).toBe(64 + 5);
   });
 
   it("removes what it uploaded and keeps the previous audio if it fails", async () => {
@@ -191,7 +226,7 @@ describe("rerenderTrack", () => {
 
     const fork = await createTrack(user, {
       isFork: true,
-      originalFormat: SourceFormat.S3M,
+      originalFormat: SourceFormat.MOD,
       originalUrl: ORIGINAL,
     });
     await expect(rerenderTrack(fork.id)).rejects.toThrow("fork");

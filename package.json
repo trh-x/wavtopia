@@ -4,10 +4,10 @@
   "version": "0.0.1",
   "scripts": {
     "arch-install": "./scripts/apply-arch-lockfile.sh && pnpm install",
-    "dev": "./scripts/distribute-env-if-needed.sh .env.local && pnpm --filter @wavtopia/core-storage build && pnpm -r --parallel dev",
+    "dev": "./scripts/distribute-env-if-needed.sh .env.local && pnpm --filter @wavtopia/core-storage --filter @wavtopia/module-engine build && pnpm -r --parallel dev",
     "dev:frontend": "pnpm --filter @wavtopia/frontend dev",
     "dev:backend": "./scripts/distribute-env-if-needed.sh .env.local && pnpm --filter @wavtopia/backend dev",
-    "dev:media": "./scripts/distribute-env-if-needed.sh .env.local && pnpm --filter @wavtopia/media dev",
+    "dev:media": "./scripts/distribute-env-if-needed.sh .env.local && pnpm --filter @wavtopia/module-engine build && pnpm --filter @wavtopia/media dev",
     "build": "pnpm -r build",
     "lint": "pnpm -r lint",
     "lint:fix": "eslint packages/*/src --ext .ts,.tsx --fix",
@@ -25,7 +25,7 @@
     "test:integration": "pnpm --filter @wavtopia/backend --filter @wavtopia/media --workspace-concurrency=1 test:integration",
     "test:services:up": "docker compose -f docker-compose.test.yml up -d --wait",
     "test:services:down": "docker compose -f docker-compose.test.yml down",
-    "typecheck": "pnpm --filter @wavtopia/core-storage build && pnpm -r --filter=!@wavtopia/core-storage exec tsc --noEmit -p ."
+    "typecheck": "pnpm --filter @wavtopia/core-storage --filter @wavtopia/module-engine build && pnpm -r --filter=!@wavtopia/core-storage --filter=!@wavtopia/module-engine exec tsc --noEmit -p ."
   },
   "engines": {
     "node": ">=18.0.0",

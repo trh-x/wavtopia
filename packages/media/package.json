@@ -15,6 +15,7 @@
   "dependencies": {
     "@types/wav": "^1.0.4",
     "@wavtopia/core-storage": "workspace:*",
+    "@wavtopia/module-engine": "workspace:*",
     "bullmq": "^5.4.1",
     "dotenv": "^16.4.7",
     "express": "^4.18.2",

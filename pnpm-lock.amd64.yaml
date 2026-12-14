@@ -293,6 +293,9 @@ importers:
       '@wavtopia/core-storage':
         specifier: workspace:*
         version: link:../core-storage
+      '@wavtopia/module-engine':
+        specifier: workspace:*
+        version: link:../module-engine
       bullmq:
         specifier: ^5.4.1
         version: 5.56.0

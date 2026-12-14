@@ -70,6 +70,54 @@ describe("POST /api/track/:id/fork", () => {
     ).toBe(0);
   });
 
+  it("copies how a module track was rendered: engine, seek checkpoints and stem channels", async () => {
+    const owner = await createUser();
+    const forker = await createUser();
+    const checkpoints = [{ order: 2, row: 16, frame: 441123 }];
+    const source = await createTrack(owner, {
+      isPublic: true,
+      renderEngine: "libopenmpt-0.8.10+1",
+      seekCheckpoints: checkpoints,
+    });
+    await createStem(source, { name: "Track 01", channel: 0 });
+    await createStem(source, { name: "Track 03", channel: 2 });
+
+    const res = await request(app)
+      .post(`/api/track/${source.id}/fork`)
+      .set(authHeader(forker))
+      .send({});
+
+    expect(res.status).toBe(201);
+    const fork = await prisma.track.findUniqueOrThrow({
+      where: { id: res.body.id },
+      include: { stems: { orderBy: { index: "asc" } } },
+    });
+    expect(fork.renderEngine).toBe("libopenmpt-0.8.10+1");
+    expect(fork.seekCheckpoints).toEqual(checkpoints);
+    expect(fork.stems.map((stem) => stem.channel)).toEqual([0, 2]);
+  });
+
+  it("leaves the render fields empty when forking a track rendered before them", async () => {
+    const owner = await createUser();
+    const forker = await createUser();
+    const source = await createTrack(owner, { isPublic: true });
+    await createStem(source);
+
+    const res = await request(app)
+      .post(`/api/track/${source.id}/fork`)
+      .set(authHeader(forker))
+      .send({});
+
+    expect(res.status).toBe(201);
+    const fork = await prisma.track.findUniqueOrThrow({
+      where: { id: res.body.id },
+      include: { stems: true },
+    });
+    expect(fork.renderEngine).toBeNull();
+    expect(fork.seekCheckpoints).toBeNull();
+    expect(fork.stems[0].channel).toBeNull();
+  });
+
   it("refuses to fork a private track the user can't access", async () => {
     const owner = await createUser();
     const forker = await createUser();

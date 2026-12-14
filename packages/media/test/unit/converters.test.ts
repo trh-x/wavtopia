@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { buildMp3Command } from "../../src/services/mp3-converter";
-import { orderStemFiles } from "../../src/services/module-converter";
+import {
+  channelFromStemName,
+  encodeWav,
+  stemNameForChannel,
+} from "../../src/services/module-converter";
+import { parseWav } from "../../src/services/waveform";
 import {
   buildMixCommand,
   getAudioExtension,
@@ -20,35 +25,38 @@ describe("buildMp3Command", () => {
   });
 });
 
-describe("orderStemFiles", () => {
-  it("orders stems numerically, not lexicographically", () => {
-    const files = [
-      "output_10.wav",
-      "output_2.wav",
-      "full_track.wav",
-      "output_1.wav",
-      "input.XM",
-      "output_9.wav",
-    ];
-    expect(orderStemFiles(files).map((f) => f.sourceFile)).toEqual([
-      "output_1.wav",
-      "output_2.wav",
-      "output_9.wav",
-      "output_10.wav",
-    ]);
+describe("stem names and channels", () => {
+  it("names a stem after its channel, numbered from 1, as the old tools did", () => {
+    expect(stemNameForChannel(0)).toBe("Track 01");
+    expect(stemNameForChannel(9)).toBe("Track 10");
+    expect(stemNameForChannel(31)).toBe("Track 32");
   });
 
-  it("names stems after their track number", () => {
-    expect(orderStemFiles(["output_03.wav"])).toEqual([
-      {
-        sourceFile: "output_03.wav",
-        trackNum: "03",
-        name: "Track 03",
-        filename: "track_03.wav",
-      },
+  it("reads the channel back from the name", () => {
+    expect(channelFromStemName("Track 01")).toBe(0);
+    expect(channelFromStemName("Track 12")).toBe(11);
+    expect(channelFromStemName("Bass")).toBeNull();
+    expect(channelFromStemName("Track 1 (edit)")).toBeNull();
+  });
+});
+
+describe("encodeWav", () => {
+  it("writes a 16-bit PCM WAV at the engine's sample rate", () => {
+    const wav = encodeWav(Int16Array.from([1, -1, 32767, -32768]), 2);
+    const { format, data } = parseWav(wav);
+    expect(format).toMatchObject({
+      audioFormat: 1,
+      channels: 2,
+      sampleRate: 44100,
+      bitDepth: 16,
+      blockAlign: 4,
+    });
+    expect([...new Int16Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.length))]).toEqual([
+      1, -1, 32767, -32768,
     ]);
   });
 });
+
 
 describe("buildMixCommand", () => {
   it("sums every stem at full volume, then limits peaks so the mix can't clip", () => {

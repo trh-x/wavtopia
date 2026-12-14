@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import { Readable } from "stream";
 import { vi } from "vitest";
 import { createWav, sine } from "../support/wav";
@@ -48,21 +50,23 @@ export const fakeConverters = {
     createWav({ samples: sine(2) })
   ),
   convertMp3ToWav: vi.fn(async () => createWav({ samples: sine(2) })),
-  convertModuleToWAV: vi.fn(async () => ({
-    fullTrackWavBuffer: createWav({ samples: sine(3.5) }),
-    stems: [
-      {
-        name: "Track 1",
-        type: "audio",
-        filename: "track_1.wav",
-        buffer: createWav({ samples: sine(3.5) }),
-      },
-      {
-        name: "Track 2",
-        type: "audio",
-        filename: "track_2.wav",
-        buffer: createWav({ samples: sine(3.2) }),
-      },
-    ],
-  })),
+  // The real converter: libopenmpt is WebAssembly, so it needs no tools.
+  // It's a mock so tests can check calls or make it fail.
+  convertModuleToWAV: vi.fn(async (moduleBuffer: Buffer) => {
+    const actual = await vi.importActual<
+      typeof import("../../src/services/module-converter")
+    >("../../src/services/module-converter");
+    return actual.convertModuleToWAV(moduleBuffer);
+  }),
 };
+
+/**
+ * A test module from @wavtopia/module-engine. four.mod is about 15.5 s long,
+ * with 4 channels, of which the third is empty, so it renders 3 stems
+ * ("Track 01", "Track 02" and "Track 04"). mono.s3m is the same in mono.
+ */
+export function moduleFixture(name: "four.mod" | "mono.s3m"): Buffer {
+  return fs.readFileSync(
+    path.join(__dirname, "../../../module-engine/test/fixtures", name)
+  );
+}

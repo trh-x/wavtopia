@@ -1,9 +1,13 @@
 import { Job, Worker } from "bullmq";
-import { convertModuleToWAV, isModuleFormat } from "../module-converter";
+import {
+  channelFromStemName,
+  convertModuleChannelToWAV,
+  convertModuleToWAV,
+  isModuleFormat,
+} from "../module-converter";
 import { convertAudioToFormat } from "../audio-file-converter";
 import {
   AudioFileConversionStatus,
-  SourceFormat,
   StorageFile,
   config,
 } from "@wavtopia/core-storage";
@@ -240,7 +244,7 @@ export async function audioFileConversionProcessor(
         track,
         stem[sourceUrlProperty],
         format,
-        stem.index
+        stem
       );
 
       // Upload WAV file
@@ -348,7 +352,7 @@ export async function convertToFormat(
   },
   sourceUrl: string | null,
   format: "flac" | "wav",
-  stemIndex?: number
+  stem?: { index: number; name: string; channel: number | null }
 ): Promise<Buffer> {
   const sourceFormat = format === "wav" ? "flac" : "wav";
   // Try source path first
@@ -364,26 +368,25 @@ export async function convertToFormat(
     );
     const sourceBuffer = await downloadFileToBuffer(track.originalUrl);
 
-    const converted = await convertModuleToWAV(
-      sourceBuffer,
-      track.originalFormat as SourceFormat
-    );
-
     let wavBuffer: Buffer;
-    if (typeof stemIndex === "number") {
-      // TODO: We might want to retain all stems, seeing as the user has
-      // expressed an interest in this track.
-      // An alternative could be to check for other queued jobs for this track
-      // and merge them with the current job.
-      const { stems } = converted;
-      if (!stems[stemIndex]) {
-        throw new Error(
-          `Could not find matching WAV stem at index ${stemIndex}`
-        );
+    if (stem) {
+      // Stems rendered before channels were recorded are named after theirs
+      const channel = stem.channel ?? channelFromStemName(stem.name);
+      if (channel !== null) {
+        wavBuffer = await convertModuleChannelToWAV(sourceBuffer, channel);
+      } else {
+        // TODO: We might want to retain all stems, seeing as the user has
+        // expressed an interest in this track.
+        const { stems } = await convertModuleToWAV(sourceBuffer);
+        if (!stems[stem.index]) {
+          throw new Error(
+            `Could not find matching WAV stem at index ${stem.index}`
+          );
+        }
+        wavBuffer = stems[stem.index].buffer;
       }
-      wavBuffer = stems[stemIndex].buffer;
     } else {
-      wavBuffer = converted.fullTrackWavBuffer;
+      wavBuffer = (await convertModuleToWAV(sourceBuffer)).fullTrackWavBuffer;
     }
 
     return convertAudioToFormat(wavBuffer, format);

@@ -35,70 +35,15 @@ A modern web platform for sharing and downloading multi-track music files. Wavto
   development (`pnpm services:up`)
 - FFmpeg
 - libxmp
-- milkycli utility (see below)
-- schismtracker application (see below)
 
-### `milkycli` Installation
+### Module rendering
 
-The project requires the `milkycli` utility from MilkyTracker for converting XM files to WAV format. This utility is included as a git submodule from [this open pull request](https://github.com/milkytracker/MilkyTracker/pull/372).
-
-When cloning the repository, make sure to initialize the submodules:
-
-```bash
-# If cloning for the first time:
-git clone --recursive https://github.com/your-repo/wavtopia.git
-
-# If you've already cloned the repository:
-git submodule update --init --recursive
-
-# Pulling dependency changes into this repo:
-git submodule update --remote
-git add packages/media/deps/milkytracker packages/media/deps/schismtracker && git commit
-```
-
-The media service's Dockerfile will automatically build and install both the `milkycli` utility and Schism Tracker during container build.
-
-For local development, build `milkycli` from the submodule. Build outside the
-submodule's directory, so that it stays unchanged:
-
-```bash
-# Build dependencies (Ubuntu/Debian; see packages/media/Dockerfile.tools).
-# The Dockerfile installs libjack-dev, but on a desktop system that already has
-# JACK 2 (libjack-jackd2-0) installed, libjack-jackd2-dev is the one that fits.
-sudo apt-get install build-essential cmake libsdl2-dev libjack-jackd2-dev librtmidi-dev zlib1g-dev
-
-cmake -S packages/media/deps/milkytracker -B /tmp/milkytracker-build -DCMAKE_BUILD_TYPE=Release
-cmake --build /tmp/milkytracker-build --target milkycli -j"$(nproc)"
-sudo install -m 755 /tmp/milkytracker-build/src/tools/milkycli/milkycli /usr/local/bin/
-```
-
-The media service looks for it in `/usr/local/bin`; set `MILKYCLI_PATH` in
-`.env.local` if it is elsewhere.
-
-Note: MilkyTracker submodule is a temporary requirement until [PR #372](https://github.com/milkytracker/MilkyTracker/pull/372) is merged into MilkyTracker's main branch.
-
-### `schismtracker` Installation
-
-Schism Tracker is used for additional module file format support and conversion. The media service's Docker image builds Schism Tracker from source to support multiple architectures.
-
-For local development, build it from the submodule, as the Docker image does.
-`autoreconf` writes into the source tree, so build from an exported copy to
-leave the submodule unchanged:
-
-```bash
-# Build dependencies (Ubuntu/Debian; see packages/media/Dockerfile.tools)
-sudo apt-get install build-essential automake autoconf-archive libtool libflac-dev perl pkgconf libsdl2-dev libutf8proc-dev
-
-mkdir -p /tmp/schismtracker-build
-git -C packages/media/deps/schismtracker archive HEAD | tar -x -C /tmp/schismtracker-build
-cd /tmp/schismtracker-build && autoreconf -i && mkdir -p build && cd build \
-  && ../configure --with-alsa=no && make -j"$(nproc)"
-sudo install -m 755 /tmp/schismtracker-build/build/schismtracker /usr/local/bin/
-```
-
-The media service looks for it in `/usr/local/bin`; set `SCHISMTRACKER_PATH`
-in `.env.local` if it is elsewhere (on macOS, for example,
-`/Applications/Schism Tracker.app/Contents/MacOS/schismtracker`).
+Modules are rendered with libopenmpt, compiled to WebAssembly in
+`packages/module-engine`, so there's nothing to install for it. The media
+image still builds milkycli and Schism Tracker from the
+`packages/media/deps/` submodules until they're removed (phase 6 of
+[the browser playback plan](docs/plans/browser-module-playback.md)), but
+nothing calls them, and you don't need them or the submodules to develop.
 
 ### Installation Steps
 

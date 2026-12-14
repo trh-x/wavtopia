@@ -34,6 +34,7 @@ export async function processStem(
   name: string;
   type: string;
   index: number;
+  channel: number;
   mp3Url: string;
   mp3SizeBytes: number;
   waveformData: number[];
@@ -56,6 +57,7 @@ export async function processStem(
     name: stem.name,
     type: stem.type,
     index,
+    channel: stem.channel,
     mp3Url,
     mp3SizeBytes: mp3Buffer.length,
     waveformData: waveformResult.peaks,

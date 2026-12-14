@@ -1,7 +1,7 @@
 # Plan: play module tracks in the browser with libopenmpt
 
-Status: phase 0 done in December 2026 (Safari untested), and phase 1 done.
-Phase 2, the media service pipeline, is next.
+Status: phases 0 to 2 done in December 2026 (Safari untested). Phase 3, the
+browser player, is next.
 
 ## Goal
 
@@ -202,6 +202,9 @@ These migrations only add data:
   made from uploaded audio.
 - `Track.renderEngine String?`: the engine version that produced the stored
   MP3 and waveforms. It's null for tracks still on the old pipeline.
+- `Track.seekCheckpoints Json?`: the seek checkpoints from that render, as
+  an array of `{ order, row, frame }`. It's null for tracks still on the old
+  pipeline.
 
 The data clean-up is destructive, and needs a deliberate decision when it's
 deployed. It deletes old stem files, clears `Stem.mp3Url`, `wavUrl` and
@@ -383,22 +386,35 @@ Settled the unknowns before building anything (see "Phase 0 results"):
   mix, that rendering is repeatable, and that seeking with a pre-roll gives
   exactly the audio of a render from the start.
 
-### Phase 2: media service pipeline
+### Phase 2: media service pipeline (done)
 
-- Run the new conversion job when a new module track is uploaded. This
-  doesn't change playback for anyone, because uploads still get stems.
-  The difference is that the stems come from libopenmpt, with a stored
-  channel.
-- Add the `Stem.channel` and `Track.renderEngine` migrations.
-- Update the re-render CLI (`packages/media/src/cli/rerender-track.ts`) to
-  re-render existing tracks with libopenmpt and set `Stem.channel`. It keeps
-  stem IDs and stats, as now. Stems are matched by channel number, not
-  position, because libopenmpt may find sound on a slightly different set of
-  channels. An existing stem with no matching channel keeps its row and
-  stats but gets no audio; the CLI reports it, and its owner can delete it.
-  A channel with sound and no existing stem gets a new stem.
-- Integration tests use the real engine, which doesn't need faking because
-  it's WebAssembly. The MinIO fake stays.
+- Uploads, the re-render CLI and the on-demand WAV/FLAC downloads all render
+  with libopenmpt now: `convertModuleToWAV` in
+  `packages/media/src/services/module-converter.ts` keeps its shape, so the
+  MP3 encoding and waveforms are unchanged. Nothing calls milkycli or Schism
+  Tracker any more; phase 6 removes them from the image.
+- Uploads still get stem MP3s, so playback doesn't change for anyone. Each
+  stem records its channel, and each track its engine version and seek
+  checkpoints (migration `20261214000000_add_module_render_fields`, which
+  only adds columns). Forks copy all three.
+- **The MP3s stay CBR for now** (320 kbps for the full track, 192 for stems),
+  and only mono modules get mono MP3s. The current player keeps the full
+  track and stems in step by seeking each, and seeking in a VBR MP3 is less
+  exact. The full track moves to VBR when the new player takes over
+  (phase 5).
+- **Rendering runs on the event loop,** not in a worker thread: each render
+  takes about a second at most on the server, and the converter yields
+  between renders, so HTTP requests and BullMQ's job locks aren't held up.
+  A worker thread is worth adding if renders get longer.
+- The re-render CLI matches stems by channel, or by name ("Track 05") for
+  stems rendered before channels were recorded. A channel with sound and no
+  stem gets a new one. **A stem whose channel has no sound in the new render
+  keeps its old audio** and its charge, rather than losing its audio, so the
+  current player can still play it; the CLI reports it. That never happened
+  in phase 0's comparison of the 25 production tracks.
+- A stem download renders just that stem's channel.
+- Integration tests use the real engine, with the test modules from
+  `packages/module-engine/test/fixtures`.
 
 ### Phase 3: browser player, behind the flag
 

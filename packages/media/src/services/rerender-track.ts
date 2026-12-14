@@ -1,10 +1,15 @@
 import {
   AudioFileConversionStatus,
+  Prisma,
   TrackStatus,
   runTransactionWithRetry,
   updateUserStorage,
 } from "@wavtopia/core-storage";
-import { convertModuleToWAV, isModuleFormat } from "./module-converter";
+import {
+  channelFromStemName,
+  convertModuleToWAV,
+  isModuleFormat,
+} from "./module-converter";
 import { deleteFile, getObject } from "./storage";
 import { deleteUnreferencedFiles } from "./storage/references";
 import { processFullTrack, processStem } from "./track-audio";
@@ -17,7 +22,15 @@ export interface RerenderSummary {
   dryRun: boolean;
   previousDuration: number | null;
   newDuration: number;
-  stemCount: number;
+  /** Existing stems whose audio is replaced. */
+  stemsUpdated: number;
+  /** Channels with sound that had no stem, which get a new one. */
+  stemsAdded: string[];
+  /**
+   * Existing stems with no channel in the new render. They keep their audio
+   * and stats; their owner can delete them.
+   */
+  stemsUnmatched: string[];
   quotaSecondsChange: number;
 }
 
@@ -46,15 +59,21 @@ async function readObject(key: string): Promise<Buffer> {
 }
 
 /**
- * Renders a converted module track again from its original file, with the
- * converter for its current original format, and replaces the audio of its
- * full track and each of its stems in place. Track and stem IDs, names and
- * stats are kept. Use it after correcting a track's original format.
+ * Renders a converted module track again from its original file with
+ * libopenmpt, and replaces the audio of its full track and its stems in place.
+ * Track and stem IDs, names and stats are kept. It also records the render's
+ * engine version and seek checkpoints, and each stem's channel. Use it to
+ * move a track rendered by milkycli or Schism Tracker onto libopenmpt, or
+ * after an engine upgrade.
+ *
+ * Stems are matched by channel. A stem rendered before channels were recorded
+ * is matched by its name ("Track 05" is channel 4). A channel with sound and
+ * no stem gets a new stem, and a stem whose channel has no sound in the new
+ * render keeps its audio and is reported.
  *
  * It refuses tracks whose audio may be shared with another track (forks and
- * tracks that have forks), and renders whose stem count differs from the
- * track's, as the stems are matched up by position. With dryRun, it renders
- * and checks the track, but uploads and changes nothing.
+ * tracks that have forks). With dryRun, it renders and checks the track, but
+ * uploads and changes nothing.
  */
 export async function rerenderTrack(
   trackId: string,
@@ -99,15 +118,33 @@ export async function rerenderTrack(
 
   console.log(`Rendering "${track.title}" as ${track.originalFormat}...`);
   const original = await readObject(track.originalUrl);
-  const { fullTrackWavBuffer, stems } = await convertModuleToWAV(
-    original,
-    track.originalFormat
-  );
-  if (stems.length !== track.stems.length) {
-    throw new Error(
-      `The render has ${stems.length} stems, but track ${trackId} has ${track.stems.length}, so they can't be matched up`
-    );
+  const { fullTrackWavBuffer, stems, checkpoints, renderEngine } =
+    await convertModuleToWAV(original);
+
+  // Match the rendered stems to the track's by channel
+  const existingByChannel = new Map<number, (typeof track.stems)[number]>();
+  const unmatched = new Set<string>(); // stem IDs
+  for (const stem of track.stems) {
+    const channel = stem.channel ?? channelFromStemName(stem.name);
+    if (channel === null || existingByChannel.has(channel)) {
+      unmatched.add(stem.id);
+    } else {
+      existingByChannel.set(channel, stem);
+    }
   }
+  const renderedChannels = new Set(stems.map((stem) => stem.channel));
+  for (const [channel, stem] of existingByChannel) {
+    if (!renderedChannels.has(channel)) {
+      unmatched.add(stem.id);
+      existingByChannel.delete(channel);
+    }
+  }
+  const stemsUnmatched = track.stems
+    .filter((stem) => unmatched.has(stem.id))
+    .map((stem) => stem.name);
+  const stemsAdded = stems
+    .filter((stem) => !existingByChannel.has(stem.channel))
+    .map((stem) => stem.name);
 
   const summary: RerenderSummary = {
     trackId,
@@ -116,7 +153,9 @@ export async function rerenderTrack(
     dryRun,
     previousDuration: track.duration,
     newDuration: 0,
-    stemCount: stems.length,
+    stemsUpdated: stems.length - stemsAdded.length,
+    stemsAdded,
+    stemsUnmatched,
     quotaSecondsChange: 0,
   };
 
@@ -140,10 +179,15 @@ export async function rerenderTrack(
     const stemQuotaSeconds = newStems.map((stem) =>
       quotaSecondsFor(stem.duration)
     );
+    // Unmatched stems keep their audio, and what they were charged for it
+    const unmatchedQuotaSeconds = track.stems
+      .filter((stem) => unmatched.has(stem.id))
+      .reduce((sum, stem) => sum + stem.quotaSeconds, 0);
     const totalQuotaSeconds = stemQuotaSeconds.reduce(
       (sum, seconds) => sum + seconds,
-      fullTrackQuotaSeconds
+      fullTrackQuotaSeconds + unmatchedQuotaSeconds
     );
+    let nextIndex = Math.max(-1, ...track.stems.map((stem) => stem.index)) + 1;
 
     const quotaSecondsChange = await runTransactionWithRetry(
       prisma,
@@ -164,26 +208,44 @@ export async function rerenderTrack(
             mp3SizeBytes: fullTrack.mp3SizeBytes,
             waveformData: fullTrack.waveformData,
             duration: fullTrack.duration,
+            renderEngine,
+            seekCheckpoints: checkpoints as unknown as Prisma.InputJsonValue,
             fullTrackQuotaSeconds,
             totalQuotaSeconds,
             ...RESET_WAV_AND_FLAC,
           },
         });
-        for (const [index, stem] of track.stems.entries()) {
-          const upload = newStems[index];
-          await tx.stem.update({
-            where: { id: stem.id },
-            data: {
-              mp3Url: upload.mp3Url,
-              mp3SizeBytes: upload.mp3SizeBytes,
-              waveformData: upload.waveformData,
-              duration: upload.duration,
-              quotaSeconds: stemQuotaSeconds[index],
-              wavUrl: null,
-              flacUrl: null,
-              ...RESET_WAV_AND_FLAC,
-            },
-          });
+        for (const [i, upload] of newStems.entries()) {
+          const audio = {
+            mp3Url: upload.mp3Url,
+            mp3SizeBytes: upload.mp3SizeBytes,
+            waveformData: upload.waveformData,
+            duration: upload.duration,
+            quotaSeconds: stemQuotaSeconds[i],
+            channel: upload.channel,
+          };
+          const existing = existingByChannel.get(upload.channel);
+          if (existing) {
+            await tx.stem.update({
+              where: { id: existing.id },
+              data: {
+                ...audio,
+                wavUrl: null,
+                flacUrl: null,
+                ...RESET_WAV_AND_FLAC,
+              },
+            });
+          } else {
+            await tx.stem.create({
+              data: {
+                ...audio,
+                trackId,
+                name: upload.name,
+                type: upload.type,
+                index: nextIndex++,
+              },
+            });
+          }
         }
         if (change !== 0) {
           await updateUserStorage(
@@ -195,12 +257,15 @@ export async function rerenderTrack(
       }
     );
 
-    // The track no longer references its previous audio
+    // The track no longer references its previous audio, apart from the
+    // unmatched stems'
     await deleteUnreferencedFiles([
       track.fullTrackMp3Url,
       track.fullTrackWavUrl,
       track.fullTrackFlacUrl,
-      ...track.stems.flatMap((stem) => [stem.mp3Url, stem.wavUrl, stem.flacUrl]),
+      ...track.stems
+        .filter((stem) => !unmatched.has(stem.id))
+        .flatMap((stem) => [stem.mp3Url, stem.wavUrl, stem.flacUrl]),
     ]);
 
     return {
