@@ -10,6 +10,7 @@ export { ModuleEngine, Song, isMonoBlock } from "./engine";
 export type { Checkpoint } from "./engine";
 export * from "./settings";
 export * from "./version";
+export * from "./wav";
 export * from "./worklet/protocol";
 
 let enginePromise: Promise<ModuleEngine> | null = null;

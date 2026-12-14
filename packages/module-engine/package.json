@@ -27,6 +27,7 @@
     },
     "./browser": "./src/browser.ts",
     "./worklet": "./src/worklet/processor.ts",
-    "./shared": "./src/shared.ts"
+    "./shared": "./src/shared.ts",
+    "./render-worker": "./src/worklet/render-worker.ts"
   }
 }

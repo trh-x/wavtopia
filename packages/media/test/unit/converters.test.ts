@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildMp3Command } from "../../src/services/mp3-converter";
 import {
   channelFromStemName,
-  encodeWav,
   stemNameForChannel,
 } from "../../src/services/module-converter";
-import { parseWav } from "../../src/services/waveform";
 import {
   buildMixCommand,
   getAudioExtension,
@@ -40,22 +38,6 @@ describe("stem names and channels", () => {
   });
 });
 
-describe("encodeWav", () => {
-  it("writes a 16-bit PCM WAV at the engine's sample rate", () => {
-    const wav = encodeWav(Int16Array.from([1, -1, 32767, -32768]), 2);
-    const { format, data } = parseWav(wav);
-    expect(format).toMatchObject({
-      audioFormat: 1,
-      channels: 2,
-      sampleRate: 44100,
-      bitDepth: 16,
-      blockAlign: 4,
-    });
-    expect([...new Int16Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.length))]).toEqual([
-      1, -1, 32767, -32768,
-    ]);
-  });
-});
 
 
 describe("buildMixCommand", () => {

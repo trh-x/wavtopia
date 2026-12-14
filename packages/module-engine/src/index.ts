@@ -10,6 +10,7 @@ export type { Checkpoint } from "./engine";
 export type { EngineModule } from "./emscripten";
 export * from "./settings";
 export * from "./version";
+export * from "./wav";
 
 // wasm/load.cjs imports the engine's ES module with Node's own import(),
 // which TypeScript would otherwise compile to require().

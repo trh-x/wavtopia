@@ -1,8 +1,11 @@
 import {
   ENGINE_VERSION,
+  PcmCollector,
   SAMPLE_RATE,
+  estimatedFrames,
   isMonoBlock,
   loadEngine,
+  renderWav,
   type Checkpoint,
   type Song,
 } from "@wavtopia/module-engine";
@@ -44,91 +47,6 @@ export interface ConversionResult {
 /** How often the full mix's render records a seek checkpoint. */
 export const CHECKPOINT_INTERVAL_SECONDS = 10;
 
-/**
- * Collects rendered audio (interleaved stereo floats) as 16-bit PCM, as the
- * old tools wrote it, for a WAV file.
- */
-class PcmCollector {
-  private samples: Int16Array;
-  private length = 0;
-  /** Whether any sample so far was non-zero, before rounding. */
-  hasSound = false;
-
-  constructor(
-    private readonly channels: 1 | 2,
-    estimatedFrames: number
-  ) {
-    this.samples = new Int16Array(Math.max(1, estimatedFrames) * channels);
-  }
-
-  add(block: Float32Array): void {
-    const frames = block.length >> 1;
-    this.reserve(frames * this.channels);
-    const out = this.samples;
-    let at = this.length;
-    for (let i = 0; i < frames; i++) {
-      const left = block[i * 2];
-      if (this.channels === 2) {
-        const right = block[i * 2 + 1];
-        if (left !== 0 || right !== 0) this.hasSound = true;
-        out[at++] = toInt16(left);
-        out[at++] = toInt16(right);
-      } else {
-        // Mono modules render identical channels, so either will do.
-        if (left !== 0) this.hasSound = true;
-        out[at++] = toInt16(left);
-      }
-    }
-    this.length = at;
-  }
-
-  /** The audio as a WAV file, keeping only the left channel if `mono`. */
-  toWav(mono = false): Buffer {
-    const all = this.samples.subarray(0, this.length);
-    if (mono && this.channels === 2) {
-      const left = new Int16Array(all.length / 2);
-      for (let i = 0; i < left.length; i++) left[i] = all[i * 2];
-      return encodeWav(left, 1);
-    }
-    return encodeWav(all, this.channels);
-  }
-
-  private reserve(extra: number): void {
-    if (this.length + extra <= this.samples.length) return;
-    const grown = new Int16Array(
-      Math.max(this.length + extra, Math.ceil(this.samples.length * 1.5))
-    );
-    grown.set(this.samples.subarray(0, this.length));
-    this.samples = grown;
-  }
-}
-
-function toInt16(sample: number): number {
-  const clipped = sample > 1 ? 1 : sample < -1 ? -1 : sample;
-  return Math.round(clipped * 32767);
-}
-
-/** Encodes 16-bit PCM samples (interleaved, if stereo) as a WAV file. */
-export function encodeWav(samples: Int16Array, channels: number): Buffer {
-  const dataBytes = samples.length * 2;
-  const wav = Buffer.alloc(44 + dataBytes);
-  wav.write("RIFF", 0, "ascii");
-  wav.writeUInt32LE(36 + dataBytes, 4);
-  wav.write("WAVE", 8, "ascii");
-  wav.write("fmt ", 12, "ascii");
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20); // PCM
-  wav.writeUInt16LE(channels, 22);
-  wav.writeUInt32LE(SAMPLE_RATE, 24);
-  wav.writeUInt32LE(SAMPLE_RATE * channels * 2, 28);
-  wav.writeUInt16LE(channels * 2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36, "ascii");
-  wav.writeUInt32LE(dataBytes, 40);
-  Buffer.from(samples.buffer, samples.byteOffset, dataBytes).copy(wav, 44);
-  return wav;
-}
-
 /** "Track 05" for channel 4, as milkycli and Schism Tracker named stems. */
 export function stemNameForChannel(channel: number): string {
   return `Track ${String(channel + 1).padStart(2, "0")}`;
@@ -152,10 +70,6 @@ async function loadSong(moduleBuffer: Buffer): Promise<Song> {
   } catch (error) {
     throw new AppError(400, "The module could not be read");
   }
-}
-
-function estimatedFrames(song: Song): number {
-  return Math.ceil((song.durationSeconds + 1) * SAMPLE_RATE);
 }
 
 /** Renders the song from its start with only `channel` playing. */
@@ -187,7 +101,7 @@ export async function convertModuleToWAV(
         full.add(block);
       }
     );
-    const fullTrackWavBuffer = full.toWav(mono);
+    const fullTrackWavBuffer = toBuffer(full.toWav(mono));
 
     const stems: ConvertedStem[] = [];
     for (let channel = 0; channel < song.channels; channel++) {
@@ -198,7 +112,7 @@ export async function convertModuleToWAV(
       stems.push({
         name,
         type: "audio",
-        buffer: pcm.toWav(),
+        buffer: toBuffer(pcm.toWav()),
         filename: `${name.toLowerCase().replace(" ", "_")}.wav`,
         channel,
       });
@@ -233,15 +147,12 @@ export async function convertModuleChannelToWAV(
         `The module has no channel ${channel}; it has ${song.channels}`
       );
     }
-    // The full mix decides whether the module is mono; one channel alone
-    // can't, since a stereo module's channel can be panned to the centre.
-    let mono = true;
-    song.renderToEnd((block) => {
-      if (mono && !isMonoBlock(block)) mono = false;
-    });
-    await yieldToEventLoop();
-    return renderChannel(song, channel, mono ? 1 : 2).toWav();
+    return toBuffer(renderWav(song, { channel }));
   } finally {
     song.dispose();
   }
+}
+
+function toBuffer(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }

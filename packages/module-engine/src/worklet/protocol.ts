@@ -31,3 +31,16 @@ export type PlayerEvent =
     }
   /** The song has played to its end; playback has stopped there. */
   | { type: "ended"; frame: number };
+
+/** A request to the render worker: the module, and a channel for a stem. */
+export interface RenderRequest {
+  bytes: ArrayBuffer;
+  /** The channel to render alone (numbered from 0), or null for the mix. */
+  channel: number | null;
+}
+
+/** Replies from the render worker. */
+export type RenderResponse =
+  | { type: "progress"; fraction: number }
+  | { type: "done"; wav: ArrayBuffer }
+  | { type: "error"; message: string };

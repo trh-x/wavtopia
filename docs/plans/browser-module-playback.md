@@ -1,7 +1,7 @@
 # Plan: play module tracks in the browser with libopenmpt
 
-Status: phases 0 to 3 done in December 2026 (Safari untested). Phase 4,
-downloads rendered in the browser, is next.
+Status: phases 0 to 4 done in December 2026 (Safari untested). Phase 5,
+switching production over, is next.
 
 ## Goal
 
@@ -458,13 +458,29 @@ re-renders the production tracks, only new uploads qualify.
 - **Tested** in headless Chrome against a local copy of production, with
   four tracks re-rendered: play, pause, seeking, switching modes and solo.
 
-### Phase 4: browser downloads, behind the flag
+### Phase 4: browser downloads (done)
 
-- WAV downloads of the full track and single stems, from a Web Worker, with
-  progress.
-- Usage recording.
-- Download buttons for module tracks stop calling the media service's
-  convert-audio route.
+- **WAV downloads** of the full track and of each stem, for tracks the module
+  player can play, render in a Web Worker
+  (`@wavtopia/module-engine/render-worker`) and show their progress on the
+  button. Escape (4:42) takes about 1.5 s on a desktop. They no longer call
+  the media service's convert-audio route.
+- **The same samples as the server:** the code that collects rendered audio
+  and writes 16-bit WAVs (`src/wav.ts`) moved from the media service into
+  module-engine, and both use it. A browser download is byte for byte the
+  same as a render in Node.
+- **Mono or stereo** as the module plays, as the media service renders them.
+- **Stem lengths:** when the song ends, libopenmpt renders until the notes
+  still sounding have died away. A stem therefore ends when its own channel
+  does, a little before the full track in some songs (in Escape, 277.9 s
+  against 281.9 s). Every stem starts at the same point, so they still line
+  up. The media service's stored stems are the same.
+- **Download counts** are recorded through the usage routes, with format
+  WAV.
+- **FLAC** still converts on the media service. A FLAC encoder in the
+  browser is for later, as are zips of all stems.
+- The render worker carries its own copy of the engine (2.5 MB, loaded only
+  when downloading), separate from the player's AudioWorklet.
 
 ### Phase 5: switch over and clean up
 
