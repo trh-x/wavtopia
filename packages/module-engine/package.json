@@ -11,7 +11,7 @@
     "wasm"
   ],
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsc -p tsconfig.browser.json",
     "lint": "eslint src --ext .ts",
     "test": "vitest run",
     "build:wasm": "./native/build.sh"
@@ -19,5 +19,14 @@
   "devDependencies": {
     "@types/node": "^20.10.0",
     "typescript": "^5.3.2"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": "./src/browser.ts",
+    "./worklet": "./src/worklet/processor.ts",
+    "./shared": "./src/shared.ts"
   }
 }

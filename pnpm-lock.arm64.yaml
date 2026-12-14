@@ -190,6 +190,9 @@ importers:
       '@wavtopia/core-storage':
         specifier: workspace:*
         version: link:../core-storage
+      '@wavtopia/module-engine':
+        specifier: workspace:*
+        version: link:../module-engine
       clsx:
         specifier: ^2.1.1
         version: 2.1.1

@@ -324,6 +324,24 @@ export const api = {
       }) as Promise<Track>;
     },
 
+    /**
+     * The track's module, for the browser player. Fetching it isn't counted
+     * as a download.
+     */
+    getModule: async (id: string, token: string | null): Promise<ArrayBuffer> => {
+      const headers = new Headers();
+      if (token) headers.set("Authorization", `Bearer ${token}`);
+      const response = await fetch(`${API_URL}/track/${id}/module`, { headers });
+      if (!response.ok) {
+        throw new ApiError(
+          `Failed to load the module: HTTP ${response.status}`,
+          response.status,
+          undefined
+        );
+      }
+      return response.arrayBuffer();
+    },
+
     recordUsage: async (
       id: string,
       data: TrackUsageInput,

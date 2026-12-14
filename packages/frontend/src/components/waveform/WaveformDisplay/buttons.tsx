@@ -21,10 +21,16 @@ interface PlayPauseButtonProps extends ButtonBaseProps {
   isMuted: boolean;
 }
 
+// Only the kind of playback matters to the stop button
+type PlaybackKind = Pick<
+  TrackListPlaybackContextType | SyncedPlaybackContextType,
+  "type"
+>;
+
 interface StopButtonProps extends ButtonBaseProps {
   isPlaying: boolean;
   getCurrentTime: () => number;
-  context: TrackListPlaybackContextType | SyncedPlaybackContextType;
+  context: PlaybackKind;
 }
 
 interface SoloButtonProps extends ButtonBaseProps {
@@ -76,7 +82,7 @@ export function PlayPauseButton({
 function getStopButtonTitle(
   isPlaying: boolean,
   getCurrentTime: () => number,
-  context: TrackListPlaybackContextType | SyncedPlaybackContextType
+  context: PlaybackKind
 ) {
   if (isPlaying) {
     return "Stop Playback";
@@ -94,7 +100,7 @@ function getStopButtonTitle(
 function getStopButtonIcon(
   isPlaying: boolean,
   getCurrentTime: () => number,
-  context: TrackListPlaybackContextType | SyncedPlaybackContextType
+  context: PlaybackKind
 ) {
   if (isPlaying) {
     return <StopIcon />;

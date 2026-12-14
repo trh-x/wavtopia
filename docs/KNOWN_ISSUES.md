@@ -79,6 +79,23 @@ If module tracks move to browser playback
 (`docs/plans/browser-module-playback.md`), these terms could only be
 advisory for them, because the browser has the module.
 
+### Many tracks have no total storage charge, so re-rendering charges them in full
+
+Nine of the 25 production tracks (for example Klone, Zion Wave and Tread
+Softly) have no `totalQuotaSeconds`, though their full track and stems have
+per-part charges. Deleting such a track refunds nothing, as if it was never
+charged. The re-render CLI charges the difference from the stored total, so
+for these it charges the whole new total: about 4,000 to 5,000 seconds
+each, roughly 45,000 seconds in all for their owner.
+
+That has to be settled before phase 5 of
+[the browser playback plan](plans/browser-module-playback.md) re-renders the
+production tracks. It needs a decision: either the tracks were charged
+(their owner's usage includes them) and their total should be filled in
+from their parts first, or they weren't and re-rendering shouldn't charge
+them. Phase 5 also stops charging for module stems, which shrinks every
+module track's charge to its full track.
+
 ## Resolved
 
 ### Old original files were left in the server's upload directory

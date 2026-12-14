@@ -49,8 +49,8 @@ export function TrackDetails() {
   }
 
   return (
-    <TrackDetailsPlaybackProvider>
-      <TrackProvider value={{ track, isLoading, error, refetch }}>
+    <TrackProvider value={{ track, isLoading, error, refetch }}>
+      <TrackDetailsPlaybackProvider>
         <TrackRegenerationProvider>
           <div>
             <TrackHeader />
@@ -63,7 +63,7 @@ export function TrackDetails() {
             )}
           </div>
         </TrackRegenerationProvider>
-      </TrackProvider>
-    </TrackDetailsPlaybackProvider>
+      </TrackDetailsPlaybackProvider>
+    </TrackProvider>
   );
 }

@@ -354,6 +354,38 @@ router.get(
   }
 );
 
+const MODULE_FORMATS = new Set(["xm", "it", "s3m", "mod"]);
+
+// The module, for the browser player. Unlike /original, fetching it for
+// playback isn't a download, so it records no event and isn't an attachment.
+router.get(
+  "/:id/module",
+  authenticateTrackAccess,
+  async (req: Request, res: Response, next) => {
+    try {
+      const { track } = req as Request & {
+        track: { originalFormat: string; originalUrl: string | null };
+      };
+
+      if (
+        !MODULE_FORMATS.has(String(track.originalFormat).toLowerCase()) ||
+        !track.originalUrl ||
+        track.originalUrl.startsWith("file://")
+      ) {
+        throw new AppError(404, "Module not found");
+      }
+
+      const fileStream = await getObject(track.originalUrl);
+      res.setHeader("Content-Type", "application/octet-stream");
+      // Private, as the track may be; an original never changes
+      res.setHeader("Cache-Control", "private, max-age=3600");
+      pipeToResponse(fileStream, res, next);
+    } catch (error) {
+      next(error);
+    }
+  }
+);
+
 // Request audio file generation
 router.post(
   "/:id/convert-audio",

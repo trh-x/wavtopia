@@ -1,7 +1,7 @@
 # Plan: play module tracks in the browser with libopenmpt
 
-Status: phases 0 to 2 done in December 2026 (Safari untested). Phase 3, the
-browser player, is next.
+Status: phases 0 to 3 done in December 2026 (Safari untested). Phase 4,
+downloads rendered in the browser, is next.
 
 ## Goal
 
@@ -416,15 +416,47 @@ Settled the unknowns before building anything (see "Phase 0 results"):
 - Integration tests use the real engine, with the test modules from
   `packages/module-engine/test/fixtures`.
 
-### Phase 3: browser player, behind the flag
+### Phase 3: browser player (done, without a flag)
 
-- The module player context, the AudioWorklet, the clock and the mute mask.
-- Waveforms connected to the player, and the MP3 fallback.
-- Forks: playing module channels and audio stems together.
-- Tests:
-  - unit tests for the mute and solo logic and the clock, written to run
-    without an AudioWorklet so they work in jsdom
-  - the engine itself is covered by phase 1's tests
+There's no feature flag: the module player plays every module track it can,
+which is any track rendered with libopenmpt (`Track.renderEngine`) whose
+stems all have a channel. Other tracks, and browsers without AudioWorklet
+(or outside a secure context), keep the MP3 players. Until phase 5
+re-renders the production tracks, only new uploads qualify.
+
+- **The engine in the browser:** `@wavtopia/module-engine/worklet` is the
+  AudioWorklet processor, bundled by Vite as an ES module worker (2.5 MB).
+  `@wavtopia/module-engine/shared` has what the page needs to talk to it,
+  so the page's own bundle doesn't include the engine. The processor's
+  logic is in `PlayerCore`, which is tested in Node with the real engine.
+- **Seeking** renders the pre-roll in slices of about 2 ms per audio block,
+  so a seek never holds up the audio thread; the pre-roll is silent. Its
+  length adapts to how fast the device renders (at least 30 s).
+- **The page:** `packages/frontend/src/pages/TrackDetails/module-player/`.
+  `ModulePlaybackProvider` sits outside the MP3 players, so changing mode
+  doesn't reload it. Waveforms are drawn on a canvas from the stored peaks,
+  as wavesurfer draws them, since wavesurfer is built around a media element.
+  The clock follows the processor's position reports and the audio
+  context's clock, allowing for the output latency.
+- **The two modes are views of one player:**
+  - Preview plays one source at a time: the full mix, or one stem's channel.
+    The position is shared, so switching between stems carries on at the
+    same point. A stem's solo button previews it.
+  - Sync works as the old sync player did: the full track's play button
+    plays or pauses the whole mix, and each stem's adds that stem to a
+    layer of stems playing in step, or takes it out. A solo plays one stem,
+    over either.
+- **Play counts** use `usePlayUsage`, as the MP3 players do: for whatever
+  is heard, which is the full track when the whole mix plays, or else each
+  stem heard (previewed, layered or soloed).
+- **The module** comes from `GET /api/track/:id/module`, which checks access
+  and records no download.
+- **If the engine fails to load,** the page falls back to the MP3 players.
+- **Forks with audio stems** (stems with no channel) still use the MP3
+  players. Mixing module channels with audio stems is left for later; there
+  are no forks in production.
+- **Tested** in headless Chrome against a local copy of production, with
+  four tracks re-rendered: play, pause, seeking, switching modes and solo.
 
 ### Phase 4: browser downloads, behind the flag
 

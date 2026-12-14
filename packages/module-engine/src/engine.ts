@@ -264,6 +264,20 @@ export class Song {
     checkpoints: readonly Checkpoint[],
     prerollFrames: number
   ): number {
+    return this.skip(this.prepareSeek(targetFrame, checkpoints, prerollFrames));
+  }
+
+  /**
+   * The first half of `seek`: jumps to where rendering forward should start,
+   * and returns how many frames must then be rendered (with `skip`) to reach
+   * the target. A player can render those in slices between audio blocks,
+   * rather than all at once.
+   */
+  prepareSeek(
+    targetFrame: number,
+    checkpoints: readonly Checkpoint[],
+    prerollFrames: number
+  ): number {
     const target = Math.max(0, Math.floor(targetFrame));
     let from: Checkpoint | null = null;
     for (const cp of checkpoints) {
@@ -284,7 +298,7 @@ export class Song {
         this.restart();
       }
     }
-    return this.skip(target - this.frame);
+    return target - this.frame;
   }
 
   /** Goes back to the start of the song, keeping the muted channels. */

@@ -1,0 +1,17 @@
+{
+  // Type checks the browser entry point and the AudioWorklet processor,
+  // which the Node build (tsconfig.json) leaves out. Bundlers compile them.
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2020", "DOM"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "types": []
+  },
+  "include": ["src/**/*"],
+  "exclude": ["src/index.ts"]
+}

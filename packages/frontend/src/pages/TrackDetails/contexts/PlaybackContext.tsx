@@ -1,6 +1,8 @@
 import { SyncedPlaybackProvider } from "@/contexts/SyncedPlaybackContext";
 import { TrackListPlaybackProvider } from "@/contexts/TrackListPlaybackContext";
 import { createContext, useState, ReactNode } from "react";
+import { ModulePlaybackProvider } from "../module-player/ModulePlaybackContext";
+import { useTrack } from "./TrackContext";
 
 export type PlayMode = "preview" | "sync";
 
@@ -21,9 +23,15 @@ export function TrackDetailsPlaybackProvider({
   const PlaybackProvider =
     playMode === "preview" ? TrackListPlaybackProvider : SyncedPlaybackProvider;
 
+  const { track } = useTrack();
+
+  // The module player sits outside the MP3 players, which are swapped when
+  // the mode changes, so that changing mode keeps it playing.
   return (
     <PlaybackContext.Provider value={{ playMode, setPlayMode }}>
-      <PlaybackProvider>{children}</PlaybackProvider>
+      <ModulePlaybackProvider track={track} mode={playMode}>
+        <PlaybackProvider>{children}</PlaybackProvider>
+      </ModulePlaybackProvider>
     </PlaybackContext.Provider>
   );
 }

@@ -114,6 +114,74 @@ describe("GET /api/track/:id/original", () => {
   });
 });
 
+describe("GET /api/track/:id/module", () => {
+  it("serves the module for playback without counting a download", async () => {
+    const user = await createUser();
+    const track = await createTrack(user, {
+      isPublic: true,
+      originalFormat: SourceFormat.S3M,
+      originalUrl: "originals/song.s3m",
+    });
+    fakeStorage.put("originals/song.s3m", "SCRM");
+
+    const res = await request(app)
+      .get(`/api/track/${track.id}/module`)
+      .buffer(true)
+      .parse((response, callback) => {
+        const chunks: Buffer[] = [];
+        response.on("data", (chunk: Buffer) => chunks.push(chunk));
+        response.on("end", () => callback(null, Buffer.concat(chunks)));
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.toString()).toBe("SCRM");
+    expect(res.headers["content-disposition"]).toBeUndefined();
+    expect(res.headers["cache-control"]).toContain("private");
+    expect(
+      await prisma.trackEvent.count({
+        where: { trackId: track.id, eventType: TrackEventType.DOWNLOAD },
+      })
+    ).toBe(0);
+  });
+
+  it("checks access like the other track routes", async () => {
+    const owner = await createUser();
+    const other = await createUser();
+    const track = await createTrack(owner, {
+      isPublic: false,
+      originalUrl: "originals/private.xm",
+    });
+    fakeStorage.put("originals/private.xm", "XM");
+
+    expect((await request(app).get(`/api/track/${track.id}/module`)).status).toBe(401);
+    expect(
+      (await request(app).get(`/api/track/${track.id}/module`).set(authHeader(other)))
+        .status
+    ).toBe(403);
+    expect(
+      (await request(app).get(`/api/track/${track.id}/module`).set(authHeader(owner)))
+        .status
+    ).toBe(200);
+  });
+
+  it("returns 404 for a track that isn't a converted module", async () => {
+    const user = await createUser();
+    const wav = await createTrack(user, {
+      isPublic: true,
+      originalFormat: SourceFormat.WAV,
+      originalUrl: "originals/song.wav",
+    });
+    const unconverted = await createTrack(user, {
+      isPublic: true,
+      originalUrl: "file:///tmp/uploads/song.xm",
+    });
+
+    for (const track of [wav, unconverted]) {
+      expect((await request(app).get(`/api/track/${track.id}/module`)).status).toBe(404);
+    }
+  });
+});
+
 describe("GET /api/track/:id/cover", () => {
   it("streams cover art", async () => {
     const user = await createUser();

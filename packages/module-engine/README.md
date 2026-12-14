@@ -36,7 +36,21 @@ song.dispose();
   the song. Use it for the playback position: libopenmpt's own position in
   seconds drifts from the audio.
 
-The browser entry point comes with the player (phase 3 of the plan).
+## In the browser
+
+- `@wavtopia/module-engine/worklet` is an AudioWorklet processor that plays
+  a module; bundle it as a worker URL (with Vite,
+  `import url from "@wavtopia/module-engine/worklet?worker&url"`) and load
+  it with `audioWorklet.addModule`. The page talks to it with the messages
+  in `src/worklet/protocol.ts`. Its logic is in `PlayerCore`, which the tests
+  run in Node.
+- `@wavtopia/module-engine/shared` has the settings, the engine version and
+  the message types, without the engine, for the page's own bundle.
+- `@wavtopia/module-engine/browser` loads the engine itself, in a page or a
+  worker.
+
+These entry points are TypeScript source, compiled by the bundler.
+`tsconfig.browser.json` type checks them as part of `pnpm build`.
 
 ## The WebAssembly build
 
