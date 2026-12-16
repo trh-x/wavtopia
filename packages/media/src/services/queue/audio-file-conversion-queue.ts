@@ -162,6 +162,26 @@ export async function audioFileConversionProcessor(
       throw new Error(`Track not found: ${trackId}`);
     }
 
+    // Nothing to do if the file is already there. It may be the source (a FLAC
+    // of uploaded audio), so it must never be replaced by a conversion.
+    const existing =
+      type === "full"
+        ? format === "wav"
+          ? track.fullTrackWavUrl
+          : track.fullTrackFlacUrl
+        : track.stems.find((s) => s.id === stemId)?.[
+            format === "wav" ? "wavUrl" : "flacUrl"
+          ];
+    if (existing) {
+      await updateAudioFileConversionStatus(
+        type,
+        type === "full" ? trackId : stemId!,
+        AudioFileConversionStatus.COMPLETED,
+        format
+      );
+      return;
+    }
+
     if (type === "full") {
       const sourceUrlProperty =
         format === "wav" ? "fullTrackFlacUrl" : "fullTrackWavUrl";
@@ -342,13 +362,21 @@ export const queueAudioFileConversion = async (
   return job.id;
 };
 
+type ModuleStem = {
+  name: string;
+  channel: number | null;
+  mp3Url: string | null;
+  isFlacSource: boolean;
+};
+
 /**
- * The module channel a stem plays. A stem rendered before channels were
- * recorded is still named after its channel, unless it has been renamed, which
- * is only possible in a fork. So for a fork's stem, use the name of the stem it
- * was copied from, if that still exists. Its position among the stems isn't
- * used: that can't be relied on to find the channel, and would risk returning
- * another instrument's audio.
+ * The module channel a stem plays. Throws rather than guess, as a wrong answer
+ * would be another instrument's audio.
+ *
+ * A stem rendered before channels were recorded was named after its channel.
+ * Stems can be renamed in forks, but the stem's MP3 file, which a fork shares,
+ * still has the name it was given ("<title>_Track_05.mp3"). Failing that, use
+ * the name of a stem with the same MP3 in a track that isn't a fork.
  */
 async function getModuleChannel(
   stem: ModuleStem,
@@ -356,28 +384,38 @@ async function getModuleChannel(
 ): Promise<number> {
   if (stem.channel !== null) return stem.channel;
 
-  const original =
-    track.isFork && stem.mp3Url
-      ? await prisma.stem.findFirst({
-          where: { mp3Url: stem.mp3Url, track: { isFork: false } },
-          select: { name: true, channel: true },
-        })
-      : null;
-  const channel =
-    original?.channel ?? channelFromStemName((original ?? stem).name);
-  if (channel === null) {
-    throw new Error(
-      `Can't tell which module channel stem "${stem.name}" plays`
-    );
+  const unknown = new Error(
+    `Can't tell which module channel stem "${stem.name}" plays`
+  );
+  if (!track.isFork) {
+    const channel = channelFromStemName(stem.name);
+    if (channel === null) throw unknown;
+    return channel;
   }
+
+  if (!stem.mp3Url) throw unknown;
+  const sharing = await prisma.stem.findMany({
+    where: { mp3Url: stem.mp3Url },
+    select: {
+      name: true,
+      channel: true,
+      isFlacSource: true,
+      track: { select: { isFork: true } },
+    },
+  });
+  // Forks made before isFlacSource was copied to them don't have it set
+  if (sharing.some((other) => other.isFlacSource)) {
+    throw new Error(`Stem "${stem.name}" is uploaded audio, not a module channel`);
+  }
+  const fileName = /_Track_(\d+)\.mp3$/.exec(stem.mp3Url);
+  if (fileName) return Number(fileName[1]) - 1;
+
+  const original = sharing.find((other) => !other.track.isFork);
+  const channel =
+    original && (original.channel ?? channelFromStemName(original.name));
+  if (channel === null || channel === undefined) throw unknown;
   return channel;
 }
-
-type ModuleStem = {
-  name: string;
-  channel: number | null;
-  mp3Url: string | null;
-};
 
 // Utility function to convert to WAV from either FLAC or module source
 export async function convertToFormat(
@@ -386,7 +424,9 @@ export async function convertToFormat(
     originalFormat: string | null;
     fullTrackFlacUrl: string | null;
     fullTrackWavUrl: string | null;
+    fullTrackMp3Url: string | null;
     isFork: boolean;
+    isFlacSource: boolean;
   },
   sourceUrl: string | null,
   format: "flac" | "wav",
@@ -400,6 +440,9 @@ export async function convertToFormat(
     );
     const sourceBuffer = await downloadFileToBuffer(sourceUrl);
     return convertAudioToFormat(sourceBuffer, format);
+  } else if ((stem ?? track).isFlacSource) {
+    // Its audio was uploaded or mixed, so the module would be the wrong audio
+    throw new Error("The source FLAC file is missing");
   } else if (isModuleFormat(track.originalFormat) && track.originalUrl) {
     console.log(
       `No ${sourceFormat} file found, converting from ${track.originalFormat} to ${format}`
@@ -411,6 +454,17 @@ export async function convertToFormat(
       const channel = await getModuleChannel(stem, track);
       wavBuffer = await convertModuleChannelToWAV(sourceBuffer, channel);
     } else {
+      // A fork made before isFlacSource was copied to it doesn't have it set
+      const uploaded =
+        track.isFork && track.fullTrackMp3Url
+          ? await prisma.track.findFirst({
+              where: { fullTrackMp3Url: track.fullTrackMp3Url, isFlacSource: true },
+              select: { id: true },
+            })
+          : null;
+      if (uploaded) {
+        throw new Error("The full track is uploaded audio, not the module's");
+      }
       wavBuffer = (await convertModuleToWAV(sourceBuffer)).fullTrackWavBuffer;
     }
 

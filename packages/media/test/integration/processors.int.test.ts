@@ -861,9 +861,9 @@ describe("audioFileConversionProcessor", () => {
       originalUrl: "originals/song.mod",
       isFork: true,
     });
-    // The track it was copied from is gone
+    // The track it was copied from is gone, and the name may have been changed
     const stem = await createStem(track, {
-      name: "Lead",
+      name: "Track 01",
       mp3Url: "stems/4.mp3",
     });
 
@@ -877,6 +877,115 @@ describe("audioFileConversionProcessor", () => {
         }) as any
       )
     ).rejects.toThrow("Can't tell which module channel");
+    expect(fakeConverters.convertAudioToFormat).not.toHaveBeenCalled();
+  });
+
+  it("finds a renamed stem's channel from its MP3 when the source track is gone", async () => {
+    const user = await createUser();
+    const module = moduleFixture("four.mod");
+    fakeStorage.objects.set("originals/song.mod", module);
+    const fork = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: "originals/song.mod",
+      isFork: true,
+    });
+    const stem = await createStem(fork, {
+      name: "Track 01",
+      mp3Url: "stems/1765000000000-Song_Track_04.mp3",
+    });
+
+    await audioFileConversionProcessor(
+      createJob({
+        trackId: fork.id,
+        type: "stem",
+        stemId: stem.id,
+        format: "wav",
+      }) as any
+    );
+
+    expect(fakeConverters.convertAudioToFormat.mock.calls).toEqual([
+      [await convertModuleChannelToWAV(module, 3), "wav"],
+    ]);
+  });
+
+  it("never replaces a FLAC that's already there, such as an uploaded stem's", async () => {
+    const user = await createUser();
+    fakeStorage.objects.set("originals/song.mod", moduleFixture("four.mod"));
+    const fork = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: "originals/song.mod",
+      isFork: true,
+      fullTrackFlacUrl: "tracks/mixed.flac",
+      isFlacSource: true,
+    });
+    const stem = await createStem(fork, {
+      name: "Track 04",
+      mp3Url: "stems/mine.mp3",
+      flacUrl: "stems/mine.flac",
+      isFlacSource: true,
+    });
+
+    for (const target of [
+      { type: "stem", stemId: stem.id },
+      { type: "full" },
+    ]) {
+      await audioFileConversionProcessor(
+        createJob({ trackId: fork.id, format: "flac", ...target }) as any
+      );
+    }
+
+    expect(fakeConverters.convertAudioToFormat).not.toHaveBeenCalled();
+    const track = await getTrack(fork.id);
+    expect(track.fullTrackFlacUrl).toBe("tracks/mixed.flac");
+    expect(track.flacConversionStatus).toBe(AudioFileConversionStatus.COMPLETED);
+    expect(
+      await prisma.stem.findUniqueOrThrow({ where: { id: stem.id } })
+    ).toMatchObject({
+      flacUrl: "stems/mine.flac",
+      flacConversionStatus: AudioFileConversionStatus.COMPLETED,
+    });
+  });
+
+  it("doesn't render uploaded audio from the module if its FLAC is missing", async () => {
+    const user = await createUser();
+    fakeStorage.objects.set("originals/song.mod", moduleFixture("four.mod"));
+    const fields = {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: "originals/song.mod",
+      isFork: true,
+    };
+    const fork = await createTrack(user, {
+      ...fields,
+      fullTrackMp3Url: "tracks/mixed.mp3",
+      isFlacSource: true,
+    });
+    const uploaded = await createStem(fork, {
+      name: "Track 04",
+      mp3Url: "stems/1765000000000-My_Track_04.mp3",
+      isFlacSource: true,
+    });
+    // A fork of it from before isFlacSource was copied
+    const olderFork = await createTrack(user, {
+      ...fields,
+      fullTrackMp3Url: "tracks/mixed.mp3",
+    });
+    const copied = await createStem(olderFork, {
+      name: "Track 04",
+      mp3Url: uploaded.mp3Url,
+    });
+
+    for (const data of [
+      { trackId: fork.id, type: "full" },
+      { trackId: fork.id, type: "stem", stemId: uploaded.id },
+      { trackId: olderFork.id, type: "full" },
+      { trackId: olderFork.id, type: "stem", stemId: copied.id },
+    ]) {
+      await expect(
+        audioFileConversionProcessor(
+          createJob({ ...data, format: "wav" }) as any
+        )
+      ).rejects.toThrow(/source FLAC file is missing|is uploaded audio/);
+    }
     expect(fakeConverters.convertAudioToFormat).not.toHaveBeenCalled();
   });
 

@@ -174,6 +174,8 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
           fullTrackWavUrl: sourceTrack.fullTrackWavUrl,
           fullTrackMp3Url: sourceTrack.fullTrackMp3Url,
           fullTrackFlacUrl: sourceTrack.fullTrackFlacUrl,
+          // Keeps the FLAC from being cleaned up if it's the source
+          isFlacSource: sourceTrack.isFlacSource,
           waveformData: sourceTrack.waveformData,
           duration: sourceTrack.duration,
           renderEngine: sourceTrack.renderEngine,
@@ -214,6 +216,7 @@ router.post("/:id/fork", authenticate, async (req, res, next) => {
             wavUrl: stem.wavUrl,
             mp3Url: stem.mp3Url,
             flacUrl: stem.flacUrl,
+            isFlacSource: stem.isFlacSource,
             waveformData: stem.waveformData,
             duration: stem.duration,
             channel: stem.channel,

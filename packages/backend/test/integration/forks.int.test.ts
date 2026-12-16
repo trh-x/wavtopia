@@ -97,6 +97,30 @@ describe("POST /api/track/:id/fork", () => {
     expect(fork.stems.map((stem) => stem.channel)).toEqual([0, 2]);
   });
 
+  it("copies whether a FLAC is the source, so that it isn't cleaned up", async () => {
+    const owner = await createUser();
+    const source = await createTrack(owner, {
+      isPublic: true,
+      fullTrackFlacUrl: "tracks/mixed.flac",
+      isFlacSource: true,
+    });
+    await createStem(source, { flacUrl: "stems/mine.flac", isFlacSource: true });
+    await createStem(source, { flacUrl: "stems/converted.flac" });
+
+    const res = await request(app)
+      .post(`/api/track/${source.id}/fork`)
+      .set(authHeader(await createUser()))
+      .send({});
+
+    expect(res.status).toBe(201);
+    const fork = await prisma.track.findUniqueOrThrow({
+      where: { id: res.body.id },
+      include: { stems: { orderBy: { index: "asc" } } },
+    });
+    expect(fork.isFlacSource).toBe(true);
+    expect(fork.stems.map((stem) => stem.isFlacSource)).toEqual([true, false]);
+  });
+
   it("leaves the render fields empty when forking a track rendered before them", async () => {
     const owner = await createUser();
     const forker = await createUser();
