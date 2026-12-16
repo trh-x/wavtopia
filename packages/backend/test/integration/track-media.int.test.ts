@@ -137,6 +137,8 @@ describe("GET /api/track/:id/module", () => {
     expect(res.body.toString()).toBe("SCRM");
     expect(res.headers["content-disposition"]).toBeUndefined();
     expect(res.headers["cache-control"]).toContain("private");
+    // Cached per user, so that it isn't served to the browser's next one
+    expect(res.headers["vary"]).toContain("Authorization");
     expect(
       await prisma.trackEvent.count({
         where: { trackId: track.id, eventType: TrackEventType.DOWNLOAD },

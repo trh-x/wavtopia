@@ -377,8 +377,11 @@ router.get(
 
       const fileStream = await getObject(track.originalUrl);
       res.setHeader("Content-Type", "application/octet-stream");
-      // Private, as the track may be; an original never changes
+      // Private, as the track may be; an original never changes. Browsers
+      // must not reuse it for another user, or after logging out, as the
+      // access check would be skipped.
       res.setHeader("Cache-Control", "private, max-age=3600");
+      res.vary("Authorization");
       pipeToResponse(fileStream, res, next);
     } catch (error) {
       next(error);
