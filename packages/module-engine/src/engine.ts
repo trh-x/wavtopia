@@ -19,6 +19,16 @@ export interface Checkpoint {
 /** Frames rendered per call into the engine's scratch buffer. */
 const BLOCK_FRAMES = 4096;
 
+/**
+ * libopenmpt renders at most this many frames at a time, in steps that start
+ * at multiples of it, and its random numbers are seeded from the frame at the
+ * start of each step. Random volume, pan and vibrato therefore depend only on
+ * the position in the song, and come out the same in every render, and after
+ * a seek. It's shorter than any tick (110 frames at the fastest tempo, 1000),
+ * so no row can start and end within a step.
+ */
+const STEP_FRAMES = 64;
+
 /** The engine: one WebAssembly instance, which can load many songs. */
 export class ModuleEngine {
   constructor(private readonly wasm: EngineModule) {}
@@ -201,7 +211,8 @@ export class Song {
   ): { checkpoints: Checkpoint[]; frames: number } {
     if (this.frame !== 0) this.restart();
     const checkpoints: Checkpoint[] = [];
-    // Rows seen at block boundaries, to find rows the song plays again.
+    // Every row played, to find rows the song plays again. Reading one step at
+    // a time means no visit to a row is missed.
     const seen = new Map<string, number>(); // "order:row" -> visits
     const revisited = new Set<string>();
     let lastKey = "";
@@ -233,7 +244,7 @@ export class Song {
         continue;
       }
       const frame = this.frame;
-      const got = this.read(Math.min(BLOCK_FRAMES, next - this.frame));
+      const got = this.read(Math.min(STEP_FRAMES, next - this.frame));
       if (got === 0) break;
       onBlock?.(this.view(got), frame);
     }
@@ -294,6 +305,7 @@ export class Song {
           from.row
         );
         this.frame = from.frame;
+        this.seedRandom();
       } else {
         this.restart();
       }
@@ -347,16 +359,32 @@ export class Song {
     this.mod = 0;
   }
 
+  /**
+   * Renders up to `frames` frames (at most BLOCK_FRAMES) into the buffer, one
+   * step at a time. Returns fewer only when the song ends.
+   */
   private read(frames: number): number {
     if (!this.handle) throw new Error("The song has been disposed of");
-    const got = this.wasm._openmpt_module_read_interleaved_float_stereo(
-      this.mod,
-      SAMPLE_RATE,
-      frames,
-      this.buffer
-    );
-    this.frame += got;
-    return got;
+    let done = 0;
+    while (done < frames) {
+      const intoStep = this.frame % STEP_FRAMES;
+      if (intoStep === 0) this.seedRandom();
+      const got = this.wasm._openmpt_module_read_interleaved_float_stereo(
+        this.mod,
+        SAMPLE_RATE,
+        Math.min(frames - done, STEP_FRAMES - intoStep),
+        this.buffer + done * 2 * 4
+      );
+      if (got === 0) break;
+      this.frame += got;
+      done += got;
+    }
+    return done;
+  }
+
+  /** Seeds libopenmpt's random numbers for the step `frame` is in. */
+  private seedRandom(): void {
+    this.wasm._wt_seed_random(this.handle, Math.floor(this.frame / STEP_FRAMES));
   }
 
   /**

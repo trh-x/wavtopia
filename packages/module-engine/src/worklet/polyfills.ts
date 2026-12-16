@@ -10,8 +10,9 @@ if (typeof scope.performance === "undefined") {
 }
 
 if (typeof scope.crypto === "undefined") {
-  // libopenmpt seeds a random source with this. Rendering doesn't depend on
-  // it, so Math.random is good enough.
+  // libopenmpt seeds a random source with this when it starts. The engine
+  // replaces that seed before loading a module (see native/internals.cpp), so
+  // rendering doesn't depend on it, and Math.random is good enough.
   scope.crypto = {
     getRandomValues<T extends ArrayBufferView>(array: T): T {
       const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);

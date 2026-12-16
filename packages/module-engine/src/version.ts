@@ -7,4 +7,4 @@ export const LIBOPENMPT_VERSION = "0.8.10";
  * could change the output, so that stored audio and waveforms can be
  * re-rendered.
  */
-export const ENGINE_VERSION = `libopenmpt-${LIBOPENMPT_VERSION}+1`;
+export const ENGINE_VERSION = `libopenmpt-${LIBOPENMPT_VERSION}+2`;

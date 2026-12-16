@@ -18,6 +18,12 @@ const fixture = (name: string) =>
 // channel 4 one long note. mono.s3m: the same idea, in mono.
 const FOUR_MOD = fixture("four.mod");
 const MONO_S3M = fixture("mono.s3m");
+// loop.mod: 20 ms rows, of which 8 to 23 play 4 times. random.it: random
+// volume and pan (channel 1) and random vibrato (channels 2 and 3).
+const LOOP_MOD = fixture("loop.mod");
+// loop.s3m: channel 2 has a pattern loop and a tempo change.
+const LOOP_S3M = fixture("loop.s3m");
+const RANDOM_IT = fixture("random.it");
 
 let engine: ModuleEngine;
 beforeAll(async () => {
@@ -129,6 +135,20 @@ describe("Song", () => {
     }
     expect(maxError).toBeLessThan(1e-5);
     expect(firstAlone.some((v) => v !== 0)).toBe(true);
+  });
+
+  it("keeps a muted channel's effects, so a channel alone stays in time", () => {
+    const all = renderFresh(LOOP_S3M);
+    // Longer than the 7.68 s it would be without the loop
+    expect(all.length / 2 / SAMPLE_RATE).toBeGreaterThan(8.5);
+    const stems = [0, 1, 2, 3].map((ch) => renderFresh(LOOP_S3M, (s) => s.solo(ch)));
+    expect(stems.map((stem) => stem.length)).toEqual(stems.map(() => all.length));
+    let maxError = 0;
+    for (let i = 0; i < all.length; i++) {
+      const sum = stems.reduce((total, stem) => total + stem[i], 0);
+      maxError = Math.max(maxError, Math.abs(sum - all[i]));
+    }
+    expect(maxError).toBeLessThan(1e-5);
   });
 
   it("renders silence for a channel with no notes", () => {
@@ -260,6 +280,108 @@ describe("checkpoints and seeking", () => {
     const { checkpoints } = song.renderWithCheckpoints(INTERVAL);
     expect(song.seek(SAMPLE_RATE, checkpoints, 3 * SAMPLE_RATE)).toBe(SAMPLE_RATE);
     expect(song.frame).toBe(SAMPLE_RATE);
+    song.dispose();
+  });
+
+  it("only uses rows that play once, when a pattern loops", () => {
+    const song = engine.load(LOOP_MOD);
+    const used = new Set<number>();
+    // Several intervals, so that checkpoints are tried on many of the rows
+    for (let ms = 100; ms <= 500; ms += 30) {
+      const { checkpoints, frames } = song.renderWithCheckpoints(
+        Math.round((ms / 1000) * SAMPLE_RATE)
+      );
+      for (const cp of checkpoints) {
+        used.add(cp.row);
+        // Jumping there leaves as much to play as in a straight render
+        song.skip(Number.MAX_SAFE_INTEGER);
+        expect(song.seek(cp.frame, checkpoints, 0)).toBe(0);
+        song.skip(Number.MAX_SAFE_INTEGER);
+        expect(song.frame).toBe(frames);
+      }
+    }
+    // Rows 8 to 23 are in the loop. The rows around them can be used.
+    const rows = [...used];
+    expect(rows.filter((row) => row >= 8 && row <= 23)).toEqual([]);
+    expect(rows.some((row) => row < 8)).toBe(true);
+    expect(rows.some((row) => row > 23)).toBe(true);
+    song.dispose();
+  });
+});
+
+describe("random volume, pan and vibrato", () => {
+  it("renders identically every time, however it's split up", () => {
+    const first = renderFresh(RANDOM_IT);
+    expect(same(renderFresh(RANDOM_IT), first)).toBe(true);
+
+    const song = engine.load(RANDOM_IT);
+    const pieces = [1, 127, 128, 1000, 5000].map((n) => render(song, n));
+    let at = 0;
+    for (const piece of pieces) {
+      expect(same(piece, first.subarray(at, at + piece.length))).toBe(true);
+      at += piece.length;
+    }
+    song.restart();
+    expect(same(renderAll(song), first)).toBe(true);
+    song.dispose();
+  });
+
+  it("renders identically in a separate instance of the engine", async () => {
+    const { default: createEngine } = await import("../wasm/engine.mjs");
+    const other = new ModuleEngine(await createEngine()).load(RANDOM_IT);
+    expect(same(renderAll(other), renderFresh(RANDOM_IT))).toBe(true);
+    other.dispose();
+  });
+
+  it("varies the notes", () => {
+    // Channel 1 repeats its 8 notes every 32 rows (3.84 s), at random volumes
+    const audio = renderFresh(RANDOM_IT, (s) => s.solo(0));
+    const peak = (row: number) => {
+      const from = Math.round(row * 0.12 * SAMPLE_RATE) + 1000;
+      return audio
+        .subarray(from * 2, (from + 2000) * 2)
+        .reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+    };
+    const peaks = new Set([0, 32, 64, 96].map((row) => peak(row).toFixed(3)));
+    expect(peaks.size).toBeGreaterThan(1);
+  });
+
+  it("gives each channel the same random numbers alone as in the mix", () => {
+    const all = renderFresh(RANDOM_IT);
+    const stems = [0, 1, 2].map((ch) => renderFresh(RANDOM_IT, (s) => s.solo(ch)));
+    let maxError = 0;
+    for (let i = 0; i < all.length; i++) {
+      const sum = stems[0][i] + stems[1][i] + stems[2][i];
+      maxError = Math.max(maxError, Math.abs(sum - all[i]));
+    }
+    expect(maxError).toBeLessThan(1e-5);
+  });
+
+  it("unmutes a channel as if it had never been muted", () => {
+    // Channel 2's vibrato builds up over its note
+    const song = engine.load(RANDOM_IT);
+    song.solo(0);
+    song.skip(SAMPLE_RATE);
+    song.solo(null);
+    song.skip(SAMPLE_RATE / 10); // past the volume ramp
+    const after = render(song, SAMPLE_RATE / 2);
+    const from = (SAMPLE_RATE + SAMPLE_RATE / 10) * 2;
+    expect(same(after, renderFresh(RANDOM_IT).subarray(from, from + after.length))).toBe(true);
+    song.dispose();
+  });
+
+  it("seeks as if rendered from the start", () => {
+    const song = engine.load(RANDOM_IT);
+    const { checkpoints } = song.renderWithCheckpoints(2 * SAMPLE_RATE);
+    expect(checkpoints.length).toBeGreaterThan(4);
+    const straight = renderFresh(RANDOM_IT);
+    // Channel 2 and 3's notes last 1.92 s, so this pre-roll covers them
+    for (const seconds of [5.1, 9.3, 14.02]) {
+      const target = Math.round(seconds * SAMPLE_RATE);
+      song.seek(target, checkpoints, 2 * SAMPLE_RATE);
+      const after = render(song, SAMPLE_RATE / 2);
+      expect(same(after, straight.subarray(target * 2, target * 2 + after.length))).toBe(true);
+    }
     song.dispose();
   });
 });

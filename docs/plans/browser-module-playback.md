@@ -51,7 +51,8 @@ production modules (20 XM, 3 IT, 2 S3M).
   milkycli and Schism Tracker do now. This matches the stored stems of all
   25 tracks exactly: 279 stems, none extra and none missing.
 - **Deterministic.** Rendering a module twice gives identical output, for
-  all 25.
+  all 25. Modules with random volume, pan or vibrato didn't, until the engine
+  build after phase 4 (`+2`) seeded those from the position in the song.
 - **Fast.** A full render of a 7–8 minute module takes about 0.35 s in
   Chrome or Firefox on a desktop (about 1,350× real time), and about 1 s on
   the production server (i7-7700, about 460×). Rendering each channel alone,
@@ -411,7 +412,8 @@ Settled the unknowns before building anything (see "Phase 0 results"):
   stem gets a new one. **A stem whose channel has no sound in the new render
   keeps its old audio** and its charge, rather than losing its audio, so the
   current player can still play it; the CLI reports it. That never happened
-  in phase 0's comparison of the 25 production tracks.
+  in phase 0's comparison of the 25 production tracks. A track with a renamed
+  stem and no recorded channel is refused, as its channel isn't known.
 - A stem download renders just that stem's channel.
 - Integration tests use the real engine, with the test modules from
   `packages/module-engine/test/fixtures`.

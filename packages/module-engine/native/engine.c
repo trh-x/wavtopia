@@ -1,12 +1,18 @@
-// A thin wrapper around libopenmpt. It exposes the interactive extension's
-// channel muting, which libopenmpt only offers through a table of function
-// pointers, as plain exported functions. Everything else is called through
+// A thin wrapper around libopenmpt. It exposes channel muting and the seeding
+// of random numbers as plain exported functions; internals.cpp implements what
+// libopenmpt's API doesn't offer. Everything else is called through
 // libopenmpt's own C API (see the exports in build.sh).
 #include <stdint.h>
 #include <stdlib.h>
 #include <emscripten/emscripten.h>
 #include <libopenmpt/libopenmpt.h>
 #include <libopenmpt/libopenmpt_ext.h>
+
+// In internals.cpp.
+void wt_reset_global_random(void);
+void wt_prepare_module(openmpt_module *mod);
+void wt_mute_channel(openmpt_module *mod, int32_t channel, int mute);
+void wt_seed_module(openmpt_module *mod, uint32_t key);
 
 typedef struct {
   openmpt_module_ext *ext;
@@ -19,6 +25,7 @@ EMSCRIPTEN_KEEPALIVE
 wt_engine *wt_create(const void *data, size_t size) {
   int error = 0;
   const char *message = NULL;
+  wt_reset_global_random();
   openmpt_module_ext *ext = openmpt_module_ext_create_from_memory(
       data, size, NULL, NULL, NULL, NULL, &error, &message, NULL);
   if (message) openmpt_free_string(message);
@@ -37,6 +44,7 @@ wt_engine *wt_create(const void *data, size_t size) {
     free(engine);
     return NULL;
   }
+  wt_prepare_module(engine->mod);
   return engine;
 }
 
@@ -50,9 +58,17 @@ void wt_destroy(wt_engine *engine) {
 EMSCRIPTEN_KEEPALIVE
 openmpt_module *wt_module(wt_engine *engine) { return engine->mod; }
 
+// Seeds the random numbers the module uses from here on. The same key always
+// gives the same numbers.
 EMSCRIPTEN_KEEPALIVE
-int wt_set_channel_mute(wt_engine *engine, int32_t channel, int mute) {
-  return engine->interactive.set_channel_mute_status(engine->ext, channel, mute);
+void wt_seed_random(wt_engine *engine, uint32_t key) {
+  wt_seed_module(engine->mod, key);
+}
+
+// Silences a channel, which keeps playing. The caller checks its number.
+EMSCRIPTEN_KEEPALIVE
+void wt_set_channel_mute(wt_engine *engine, int32_t channel, int mute) {
+  wt_mute_channel(engine->mod, channel, mute);
 }
 
 EMSCRIPTEN_KEEPALIVE

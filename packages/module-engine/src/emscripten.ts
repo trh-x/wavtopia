@@ -14,7 +14,8 @@ export interface EngineModule {
   _wt_create(data: number, size: number): number;
   _wt_destroy(engine: number): void;
   _wt_module(engine: number): number;
-  _wt_set_channel_mute(engine: number, channel: number, mute: number): number;
+  _wt_seed_random(engine: number, key: number): void;
+  _wt_set_channel_mute(engine: number, channel: number, mute: number): void;
   _wt_get_channel_mute(engine: number, channel: number): number;
 
   _openmpt_get_string(key: number): number;

@@ -32,6 +32,15 @@ song.dispose();
   player has them for the whole song before it starts playing. Without
   checkpoints, `seek` still lands exactly, but renders from the current
   position or from the start, which is slower.
+- **Muting.** A muted channel keeps playing silently, effects included, so a
+  channel rendered alone stays in time with the mix, and channels add up to
+  it. (libopenmpt's own muting stops the channel.) The one exception is an S3M
+  that has muted channels of its own: pattern loops on channels muted with
+  `setMuted` are then ignored, as Scream Tracker 3 ignores a muted channel's
+  effects.
+- **Random effects.** Random volume, pan and vibrato are seeded from the
+  position in the song, so every render is the same, as is playback after a
+  seek. Only plugins with a random LFO can sound different after a seek.
 - **Position.** `song.frame` counts the frames rendered from the start of
   the song. Use it for the playback position: libopenmpt's own position in
   seconds drifts from the audio.
@@ -58,7 +67,10 @@ These entry points are TypeScript source, compiled by the bundler.
 
 `wasm/engine.mjs` is generated, and committed so that development and CI
 don't need Emscripten. It contains libopenmpt 0.8.10 and the small wrapper
-in `native/engine.c`, which exposes channel muting.
+in `native/engine.c`, which exposes channel muting and the seeding of random
+numbers. `native/internals.cpp` implements those with libopenmpt's internal
+headers, as its API doesn't offer them, so check it when upgrading
+libopenmpt; the tests cover both.
 
 To rebuild it, run `pnpm build:wasm`. It needs Docker, with the `default`
 context. The build is reproducible: the same inputs give the same file.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds libopenmpt and native/engine.c to WebAssembly, as wasm/engine.mjs:
+# Builds libopenmpt, native/engine.c and native/internals.cpp to WebAssembly, as wasm/engine.mjs:
 # one ES module, with the wasm inlined, that loads in Node, a Web Worker and an
 # AudioWorklet.
 #
@@ -40,7 +40,8 @@ sed -i -E "s/^(CXXFLAGS|CFLAGS|LDFLAGS)( *\+= *)-O[0-9sz]+$/\1\2$OPT/" \
 
 exports=(
   _malloc _free
-  _wt_create _wt_destroy _wt_module _wt_set_channel_mute _wt_get_channel_mute
+  _wt_create _wt_destroy _wt_module _wt_seed_random
+  _wt_set_channel_mute _wt_get_channel_mute
   _openmpt_get_string _openmpt_free_string
   _openmpt_module_get_num_channels _openmpt_module_get_duration_seconds
   _openmpt_module_read_interleaved_float_stereo
@@ -58,8 +59,14 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$pkg:/w" \
     set -e
     make -j\$(nproc) CONFIG=emscripten EMSCRIPTEN_TARGET=wasm \
       STATIC_LIB=1 SHARED_LIB=0 EXAMPLES=0 TEST=0 OPENMPT123=0 bin/libopenmpt.a >/dev/null
+    # internals.cpp uses libopenmpt's internals, so it needs the flags the library
+    # was compiled with
+    flags=\$(make -s CONFIG=emscripten EMSCRIPTEN_TARGET=wasm \
+      STATIC_LIB=1 SHARED_LIB=0 EXAMPLES=0 TEST=0 OPENMPT123=0 \
+      --eval='wt-flags: ; @echo WTFLAGS \$(CPPFLAGS) \$(CXXFLAGS)' wt-flags | sed -n 's/^WTFLAGS //p')
+    em++ \$flags -c /w/native/internals.cpp -o /w/native/build/internals.o
     emcc $OPT -flto -I. -c /w/native/engine.c -o /w/native/build/engine.o
-    em++ $OPT -flto /w/native/build/engine.o bin/libopenmpt.a -o /w/wasm/engine.mjs \
+    em++ $OPT -flto /w/native/build/engine.o /w/native/build/internals.o bin/libopenmpt.a -o /w/wasm/engine.mjs \
       -sENVIRONMENT=web,worker,node -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=createEngine \
       -sSINGLE_FILE=1 -sWASM_ASYNC_COMPILATION=0 -sALLOW_MEMORY_GROWTH=1 -sFILESYSTEM=0 \
       -sDISABLE_EXCEPTION_CATCHING=0 \
