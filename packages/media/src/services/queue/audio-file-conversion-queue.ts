@@ -342,6 +342,43 @@ export const queueAudioFileConversion = async (
   return job.id;
 };
 
+/**
+ * The module channel a stem plays. A stem rendered before channels were
+ * recorded is still named after its channel, unless it has been renamed, which
+ * is only possible in a fork. So for a fork's stem, use the name of the stem it
+ * was copied from, if that still exists. Its position among the stems isn't
+ * used: that can't be relied on to find the channel, and would risk returning
+ * another instrument's audio.
+ */
+async function getModuleChannel(
+  stem: ModuleStem,
+  track: { isFork: boolean }
+): Promise<number> {
+  if (stem.channel !== null) return stem.channel;
+
+  const original =
+    track.isFork && stem.mp3Url
+      ? await prisma.stem.findFirst({
+          where: { mp3Url: stem.mp3Url, track: { isFork: false } },
+          select: { name: true, channel: true },
+        })
+      : null;
+  const channel =
+    original?.channel ?? channelFromStemName((original ?? stem).name);
+  if (channel === null) {
+    throw new Error(
+      `Can't tell which module channel stem "${stem.name}" plays`
+    );
+  }
+  return channel;
+}
+
+type ModuleStem = {
+  name: string;
+  channel: number | null;
+  mp3Url: string | null;
+};
+
 // Utility function to convert to WAV from either FLAC or module source
 export async function convertToFormat(
   track: {
@@ -349,10 +386,11 @@ export async function convertToFormat(
     originalFormat: string | null;
     fullTrackFlacUrl: string | null;
     fullTrackWavUrl: string | null;
+    isFork: boolean;
   },
   sourceUrl: string | null,
   format: "flac" | "wav",
-  stem?: { index: number; name: string; channel: number | null }
+  stem?: ModuleStem
 ): Promise<Buffer> {
   const sourceFormat = format === "wav" ? "flac" : "wav";
   // Try source path first
@@ -370,21 +408,8 @@ export async function convertToFormat(
 
     let wavBuffer: Buffer;
     if (stem) {
-      // Stems rendered before channels were recorded are named after theirs
-      const channel = stem.channel ?? channelFromStemName(stem.name);
-      if (channel !== null) {
-        wavBuffer = await convertModuleChannelToWAV(sourceBuffer, channel);
-      } else {
-        // TODO: We might want to retain all stems, seeing as the user has
-        // expressed an interest in this track.
-        const { stems } = await convertModuleToWAV(sourceBuffer);
-        if (!stems[stem.index]) {
-          throw new Error(
-            `Could not find matching WAV stem at index ${stem.index}`
-          );
-        }
-        wavBuffer = stems[stem.index].buffer;
-      }
+      const channel = await getModuleChannel(stem, track);
+      wavBuffer = await convertModuleChannelToWAV(sourceBuffer, channel);
     } else {
       wavBuffer = (await convertModuleToWAV(sourceBuffer)).fullTrackWavBuffer;
     }

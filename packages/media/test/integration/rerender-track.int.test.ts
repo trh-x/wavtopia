@@ -233,6 +233,29 @@ describe("rerenderTrack", () => {
     expect(fakeConverters.convertModuleToWAV).not.toHaveBeenCalled();
   });
 
+  it("refuses a track with a stem whose channel it can't tell", async () => {
+    const { track } = await createConvertedTrack();
+    // It may be channel 4, which would then get a second stem
+    const renamed = await createStem(track, {
+      name: "Bass",
+      mp3Url: "stems/old_4.mp3",
+    });
+
+    await expect(rerenderTrack(track.id)).rejects.toThrow('"Bass"');
+    expect(fakeConverters.convertModuleToWAV).not.toHaveBeenCalled();
+
+    // Its name doesn't matter once its channel is recorded
+    await prisma.stem.update({
+      where: { id: renamed.id },
+      data: { channel: 3 },
+    });
+    expect(await rerenderTrack(track.id)).toMatchObject({
+      stemsUpdated: 3,
+      stemsAdded: [],
+      stemsUnmatched: [],
+    });
+  });
+
   it("refuses tracks that aren't converted modules", async () => {
     const user = await createUser();
     const unconverted = await createTrack(user, {

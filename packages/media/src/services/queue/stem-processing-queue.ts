@@ -169,6 +169,9 @@ export async function stemProcessingProcessor(job: Job<StemProcessingJob>) {
           where: { id: stemId },
           data: {
             mp3Url,
+            // Uploaded audio isn't a channel of the module, so the browser
+            // must play and download this file rather than the channel
+            channel: null,
             wavSizeBytes: null,
             mp3SizeBytes: mp3Buffer.length,
             flacSizeBytes: flacBuffer.length,

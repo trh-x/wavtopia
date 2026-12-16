@@ -72,7 +72,9 @@ async function readObject(key: string): Promise<Buffer> {
  * render keeps its audio and is reported.
  *
  * It refuses tracks whose audio may be shared with another track (forks and
- * tracks that have forks). With dryRun, it renders and checks the track, but
+ * tracks that have forks), and tracks with a stem whose channel it can't tell
+ * (renamed, with no recorded channel), which would otherwise be added a second
+ * time. With dryRun, it renders and checks the track, but
  * uploads and changes nothing.
  */
 export async function rerenderTrack(
@@ -113,6 +115,16 @@ export async function rerenderTrack(
   if (inProgress) {
     throw new Error(
       `Track ${trackId} has a WAV or FLAC conversion in progress; try again later`
+    );
+  }
+  const unidentified = track.stems.filter(
+    (stem) => stem.channel === null && channelFromStemName(stem.name) === null
+  );
+  if (unidentified.length > 0) {
+    const names = unidentified.map((stem) => `"${stem.name}"`).join(", ");
+    throw new Error(
+      `Can't tell which module channel these stems of track ${trackId} play: ${names}. ` +
+        `Set their channel in the database, then try again`
     );
   }
 

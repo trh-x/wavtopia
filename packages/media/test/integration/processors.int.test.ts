@@ -352,6 +352,27 @@ describe("stemProcessingProcessor", () => {
     expect(uploadExists(upload)).toBe(false);
   });
 
+  it("no longer treats a replaced stem as a channel of the module", async () => {
+    const { forker, fork, stem } = await forkWithStem({ channel: 2 });
+
+    await stemProcessingProcessor(
+      createJob({
+        stemId: stem.id,
+        stemFileUrl: createUpload("new.wav", createWav({ samples: sine(1) })),
+        stemFileName: "new.wav",
+        trackId: fork.id,
+        userId: forker.id,
+        operation: "replace_stem",
+      }) as any
+    );
+
+    const replaced = await prisma.stem.findUniqueOrThrow({
+      where: { id: stem.id },
+    });
+    expect(replaced.channel).toBeNull();
+    expect(replaced.flacUrl).not.toBeNull();
+  });
+
   it("doesn't refund a shared stem that has its own WAV from a conversion", async () => {
     const { forker, fork, stem } = await forkWithStem({
       wavUrl: "stems/fork-conversion.wav",
@@ -790,6 +811,73 @@ describe("audioFileConversionProcessor", () => {
       AudioFileConversionStatus.COMPLETED,
       AudioFileConversionStatus.COMPLETED,
     ]);
+  });
+
+  it("renders a fork's renamed stem from the channel of the stem it was copied from", async () => {
+    const user = await createUser();
+    const module = moduleFixture("four.mod");
+    fakeStorage.objects.set("originals/song.mod", module);
+    const overrides = {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: "originals/song.mod",
+    };
+    const source = await createTrack(user, overrides);
+    await createStem(source, { name: "Track 02", mp3Url: "stems/2.mp3" });
+    await createStem(source, { name: "Track 04", mp3Url: "stems/4.mp3" });
+    const fork = await createTrack(user, {
+      ...overrides,
+      isFork: true,
+      forkedFromId: source.id,
+    });
+    // Renamed, one of them to a name that looks like another channel's
+    const lead = await createStem(fork, { name: "Lead", mp3Url: "stems/4.mp3" });
+    const misleading = await createStem(fork, {
+      name: "Track 01",
+      mp3Url: "stems/2.mp3",
+    });
+
+    for (const stem of [lead, misleading]) {
+      await audioFileConversionProcessor(
+        createJob({
+          trackId: fork.id,
+          type: "stem",
+          stemId: stem.id,
+          format: "flac",
+        }) as any
+      );
+    }
+
+    expect(fakeConverters.convertAudioToFormat.mock.calls).toEqual([
+      [await convertModuleChannelToWAV(module, 3), "flac"],
+      [await convertModuleChannelToWAV(module, 1), "flac"],
+    ]);
+  });
+
+  it("fails rather than guess the channel of a module stem", async () => {
+    const user = await createUser();
+    fakeStorage.objects.set("originals/song.mod", moduleFixture("four.mod"));
+    const track = await createTrack(user, {
+      originalFormat: SourceFormat.MOD,
+      originalUrl: "originals/song.mod",
+      isFork: true,
+    });
+    // The track it was copied from is gone
+    const stem = await createStem(track, {
+      name: "Lead",
+      mp3Url: "stems/4.mp3",
+    });
+
+    await expect(
+      audioFileConversionProcessor(
+        createJob({
+          trackId: track.id,
+          type: "stem",
+          stemId: stem.id,
+          format: "wav",
+        }) as any
+      )
+    ).rejects.toThrow("Can't tell which module channel");
+    expect(fakeConverters.convertAudioToFormat).not.toHaveBeenCalled();
   });
 
   it("only marks the conversion as failed on the final attempt", async () => {
