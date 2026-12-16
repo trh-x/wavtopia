@@ -151,6 +151,37 @@ describe("Song", () => {
     expect(maxError).toBeLessThan(1e-5);
   });
 
+  // In an S3M's channel list, bit 7 switches a channel off; 255 is unused
+  it.each([
+    ["off", 0x80 | 1],
+    ["unused", 255],
+  ])("keeps channels in time when another is %s in the file", (_, setting) => {
+    const module = LOOP_S3M.slice();
+    module[0x40 + 2] = setting;
+    const all = renderFresh(module);
+    expect(all.length / 2 / SAMPLE_RATE).toBeGreaterThan(8.5);
+    for (const ch of [0, 1, 2, 3]) {
+      expect(renderFresh(module, (s) => s.solo(ch)).length).toBe(all.length);
+    }
+  });
+
+  it("keeps a channel silent if it's off in the file", () => {
+    const module = LOOP_S3M.slice();
+    module[0x40 + 3] |= 0x80;
+    expect(renderFresh(module, (s) => s.solo(3)).every((v) => v === 0)).toBe(true);
+    // Unmuting every channel, as a download of the full track does
+    const all = renderFresh(module);
+    expect(same(renderFresh(module, (s) => s.solo(null)), all)).toBe(true);
+    expect(same(all, renderFresh(LOOP_S3M))).toBe(false);
+  });
+
+  it("ignores the effects of a channel that's off in an S3M", () => {
+    // Channel 2 has the loop and the tempo change
+    const module = LOOP_S3M.slice();
+    module[0x40 + 1] |= 0x80;
+    expect(renderFresh(module).length).toBe(renderFresh(MONO_S3M).length);
+  });
+
   it("renders silence for a channel with no notes", () => {
     const thirdAlone = renderFresh(FOUR_MOD, (s) => s.solo(2));
     expect(thirdAlone.every((v) => v === 0)).toBe(true);

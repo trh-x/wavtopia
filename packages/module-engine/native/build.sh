@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds libopenmpt, native/engine.c and native/internals.cpp to WebAssembly, as wasm/engine.mjs:
-# one ES module, with the wasm inlined, that loads in Node, a Web Worker and an
-# AudioWorklet.
+# Builds libopenmpt, native/engine.c and native/internals.cpp to WebAssembly,
+# as wasm/engine.mjs: one ES module, with the wasm inlined, that loads in Node,
+# a Web Worker and an AudioWorklet.
 #
 # The output is committed, so only run this to change the engine (and then
 # bump ENGINE_VERSION in src/version.ts). Needs Docker, with the "default"

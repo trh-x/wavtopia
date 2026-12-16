@@ -34,10 +34,9 @@ song.dispose();
   position or from the start, which is slower.
 - **Muting.** A muted channel keeps playing silently, effects included, so a
   channel rendered alone stays in time with the mix, and channels add up to
-  it. (libopenmpt's own muting stops the channel.) The one exception is an S3M
-  that has muted channels of its own: pattern loops on channels muted with
-  `setMuted` are then ignored, as Scream Tracker 3 ignores a muted channel's
-  effects.
+  it. (libopenmpt's own muting stops the channel.) A channel that's switched
+  off in the file stays silent, whatever `setMuted` and `solo` say, so it gets
+  no stem.
 - **Random effects.** Random volume, pan and vibrato are seeded from the
   position in the song, so every render is the same, as is playback after a
   seek. Only plugins with a random LFO can sound different after a seek.

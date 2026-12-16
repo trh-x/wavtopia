@@ -110,7 +110,8 @@ export class Song {
 
   /**
    * Mutes or unmutes a channel (numbered from 0). Muting only silences the
-   * channel's output: it keeps playing, so unmuting it later is seamless.
+   * channel's output: it keeps playing, so unmuting it later is seamless. A
+   * channel that's switched off in the file always stays muted.
    */
   setMuted(channel: number, muted: boolean): void {
     this.checkChannel(channel);

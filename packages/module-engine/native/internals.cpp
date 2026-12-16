@@ -77,24 +77,33 @@ extern "C" void wt_seed_module(openmpt_module *mod, std::uint32_t key) {
 // Call once after loading a module. Like Scream Tracker 3, libopenmpt ignores
 // the effects of an S3M's muted channels, and with CHN_SYNCMUTE, its pattern
 // loops. Turn that off, so that a channel rendered alone follows the same
-// path through the song as the mix. A module that has muted channels of its
-// own keeps it, as its effects there mustn't start working.
+// path through the song as the mix. The effects of channels that are off in
+// the file must still do nothing, so empty those first.
 extern "C" void wt_prepare_module(openmpt_module *mod) {
   OpenMPT::CSoundFile &song = module_access::song(*mod->impl);
-  const bool has_muted =
-      std::any_of(song.ChnSettings.begin(), song.ChnSettings.end(),
-                  [](const auto &channel) { return channel.dwFlags[OpenMPT::CHN_MUTE]; });
-  if (!has_muted) song.m_playBehaviour.reset(OpenMPT::kST3NoMutedChannels);
+  if (!song.m_playBehaviour[OpenMPT::kST3NoMutedChannels]) return;
+  for (OpenMPT::CHANNELINDEX channel = 0; channel < song.GetNumChannels(); channel++) {
+    if (!song.ChnSettings[channel].dwFlags[OpenMPT::CHN_MUTE]) continue;
+    for (OpenMPT::PATTERNINDEX i = 0; i < song.Patterns.Size(); i++) {
+      if (!song.Patterns.IsValidPat(i)) continue;
+      auto &pattern = song.Patterns[i];
+      for (OpenMPT::ROWINDEX row = 0; row < pattern.GetNumRows(); row++) {
+        pattern.GetpModCommand(row, channel)->Clear();
+      }
+    }
+  }
+  song.m_playBehaviour.reset(OpenMPT::kST3NoMutedChannels);
 }
 
 // Mutes or unmutes a channel, and the notes still ringing from it on
 // background channels. CHN_SYNCMUTE keeps the channel playing, at no volume.
-// Unmuting also clears CHN_MUTE, for a channel muted in the module itself.
+// A channel that's off in the file (which CHN_MUTE marks) stays silent, as it
+// is in the mix.
 extern "C" void wt_mute_channel(openmpt_module *mod, std::int32_t channel, int mute) {
   OpenMPT::CSoundFile &song = module_access::song(*mod->impl);
+  if (song.ChnSettings[channel].dwFlags[OpenMPT::CHN_MUTE]) return;
   const auto set = [mute](auto &flags) {
-    if (mute) flags.set(OpenMPT::CHN_SYNCMUTE);
-    else flags.reset(OpenMPT::CHN_MUTE | OpenMPT::CHN_SYNCMUTE);
+    flags.set(OpenMPT::CHN_SYNCMUTE, mute != 0);
   };
   set(song.ChnSettings[channel].dwFlags);
   set(song.m_PlayState.Chn[channel].dwFlags);
