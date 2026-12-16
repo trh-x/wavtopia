@@ -184,6 +184,36 @@ describe("GET /api/track/:id/module", () => {
   });
 });
 
+describe("caching of track files", () => {
+  it("caches every response privately and per user", async () => {
+    const user = await createUser();
+    const track = await createTrack(user, {
+      isPublic: false,
+      coverArt: "covers/cover.png",
+      originalUrl: "originals/song.xm",
+      fullTrackMp3Url: "tracks/full.mp3",
+    });
+    const stem = await createStem(track, { mp3Url: "stems/1.mp3" });
+    fakeStorage.put("covers/cover.png", "png");
+    fakeStorage.put("originals/song.xm", "XM");
+
+    for (const path of [
+      "cover",
+      "original",
+      "module",
+      "full.mp3",
+      `stem/${stem.id}.mp3`,
+    ]) {
+      const res = await request(app)
+        .get(`/api/track/${track.id}/${path}`)
+        .set(authHeader(user));
+      expect(res.status, path).toBe(200);
+      expect(res.headers["cache-control"], path).toMatch(/^private, max-age=\d+$/);
+      expect(res.headers["vary"], path).toContain("Authorization");
+    }
+  });
+});
+
 describe("GET /api/track/:id/cover", () => {
   it("streams cover art", async () => {
     const user = await createUser();

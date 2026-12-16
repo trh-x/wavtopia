@@ -33,6 +33,18 @@ function pipeToResponse(
 }
 
 /**
+ * Lets the browser cache a track's file, or a link to it. Every response here
+ * depends on the user's access to the track, so shared caches mustn't store it,
+ * and the browser mustn't reuse it for another user or after logging out, as
+ * the access check would be skipped.
+ */
+function setCacheHeaders(res: Response, seconds: number) {
+  res.setHeader("Cache-Control", `private, max-age=${seconds}`);
+  res.setHeader("Expires", new Date(Date.now() + seconds * 1000).toUTCString());
+  res.vary("Authorization");
+}
+
+/**
  * Calls the media service and relays its JSON response and status code.
  */
 async function relayMediaServiceResponse(
@@ -118,11 +130,7 @@ router.get(
       res.setHeader("X-Content-Type-Options", "nosniff");
       // Set cache control headers
       // Cache expiry set to 2 minutes, for testing. TODO: Increase expiry time
-      res.setHeader("Cache-Control", "public, max-age=120");
-      res.setHeader(
-        "Expires",
-        new Date(Date.now() + 2 * 60 * 1000).toUTCString()
-      );
+      setCacheHeaders(res, 2 * 60);
       pipeToResponse(fileStream, res, next);
     } catch (error) {
       next(error);
@@ -218,8 +226,7 @@ router.get(
 
       // Set cache control headers
       // Cache expiry set to 1 minute, for testing. TODO: Set to 3.5 days
-      res.setHeader("Cache-Control", "public, max-age=60");
-      res.setHeader("Expires", new Date(Date.now() + 60 * 1000).toUTCString());
+      setCacheHeaders(res, 60);
 
       res.json({ url: presignedUrl });
     } catch (error) {
@@ -284,8 +291,7 @@ router.get(
 
       // Set cache control headers
       // Cache expiry set to 1 minute, for testing. TODO: Set to 3.5 days
-      res.setHeader("Cache-Control", "public, max-age=60");
-      res.setHeader("Expires", new Date(Date.now() + 60 * 1000).toUTCString());
+      setCacheHeaders(res, 60);
 
       res.json({ url: presignedUrl });
     } catch (error) {
@@ -342,11 +348,7 @@ router.get(
       );
       // Set cache control headers
       // Cache expiry set to 2 minutes, for testing. TODO: Increase expiry time
-      res.setHeader("Cache-Control", "public, max-age=120");
-      res.setHeader(
-        "Expires",
-        new Date(Date.now() + 2 * 60 * 1000).toUTCString()
-      );
+      setCacheHeaders(res, 2 * 60);
       pipeToResponse(fileStream, res, next);
     } catch (error) {
       next(error);
@@ -377,11 +379,8 @@ router.get(
 
       const fileStream = await getObject(track.originalUrl);
       res.setHeader("Content-Type", "application/octet-stream");
-      // Private, as the track may be; an original never changes. Browsers
-      // must not reuse it for another user, or after logging out, as the
-      // access check would be skipped.
-      res.setHeader("Cache-Control", "private, max-age=3600");
-      res.vary("Authorization");
+      // An original never changes
+      setCacheHeaders(res, 60 * 60);
       pipeToResponse(fileStream, res, next);
     } catch (error) {
       next(error);
