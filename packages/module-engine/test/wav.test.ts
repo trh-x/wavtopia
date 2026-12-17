@@ -36,6 +36,9 @@ function readWav(wav: Uint8Array) {
   };
 }
 
+/** Compares bytes directly: toEqual takes seconds on a whole song. */
+const sameBytes = (a: Uint8Array, b: Uint8Array) => Buffer.compare(a, b) === 0;
+
 /** A straight render collected as PCM, with `setup` applied first. */
 function straightWav(bytes: Uint8Array, channels: 1 | 2, mono: boolean, setup?: (s: ReturnType<ModuleEngine["load"]>) => void) {
   const song = engine.load(bytes);
@@ -102,14 +105,14 @@ describe("renderWav", () => {
     const wav = renderWav(song);
     song.dispose();
     expect(readWav(wav).channels).toBe(2);
-    expect(wav).toEqual(straightWav(FOUR_MOD, 2, false));
+    expect(sameBytes(wav, straightWav(FOUR_MOD, 2, false))).toBe(true);
   });
 
   it("renders one channel alone, as a stem", () => {
     const song = engine.load(FOUR_MOD);
     const wav = renderWav(song, { channel: 1 });
     song.dispose();
-    expect(wav).toEqual(straightWav(FOUR_MOD, 2, false, (s) => s.solo(1)));
+    expect(sameBytes(wav, straightWav(FOUR_MOD, 2, false, (s) => s.solo(1)))).toBe(true);
     expect(readWav(wav).samples.some((v) => v !== 0)).toBe(true);
   });
 
