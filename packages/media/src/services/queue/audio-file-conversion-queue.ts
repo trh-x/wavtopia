@@ -11,7 +11,7 @@ import {
   StorageFile,
   config,
 } from "@wavtopia/core-storage";
-import { uploadFile, getObject } from "../storage";
+import { deleteFile, uploadFile, getObject } from "../storage";
 import {
   createQueue,
   prisma,
@@ -77,13 +77,23 @@ export function getAudioFileConversionJobId({
 // Utility function to update audio file conversion status.
 // If audioFileSizeBytes is provided, it will be stored with the track or stem,
 // but it won't be included in the user's storage usage.
+// If sourceMp3Url is provided, throws without changing anything unless the track
+// or stem still has that MP3. New audio always comes with a new MP3, so this
+// keeps a conversion of the previous audio from replacing it.
 async function updateAudioFileConversionStatus(
   type: "full" | "stem",
   id: string,
   status: AudioFileConversionStatus,
   format: "wav" | "flac",
-  audioFileUrl?: string,
-  audioFileSizeBytes?: number
+  {
+    sourceMp3Url,
+    audioFileUrl,
+    audioFileSizeBytes,
+  }: {
+    sourceMp3Url?: string | null;
+    audioFileUrl?: string;
+    audioFileSizeBytes?: number;
+  } = {}
 ): Promise<void> {
   const conversionStatusProperty =
     format === "wav" ? "wavConversionStatus" : "flacConversionStatus";
@@ -92,6 +102,7 @@ async function updateAudioFileConversionStatus(
     format === "wav" ? "wavLastRequestedAt" : "flacLastRequestedAt";
 
   const now = new Date();
+  let updated: { count: number };
 
   if (type === "full") {
     const audioFileUrlProperty =
@@ -99,8 +110,11 @@ async function updateAudioFileConversionStatus(
     const audioFileSizeBytesProperty =
       format === "wav" ? "wavSizeBytes" : "flacSizeBytes";
 
-    await prisma.track.update({
-      where: { id },
+    updated = await prisma.track.updateMany({
+      where: {
+        id,
+        ...(sourceMp3Url !== undefined && { fullTrackMp3Url: sourceMp3Url }),
+      },
       data: {
         [conversionStatusProperty]: status,
         ...(audioFileUrl && { [audioFileUrlProperty]: audioFileUrl }),
@@ -121,8 +135,11 @@ async function updateAudioFileConversionStatus(
     const audioFileSizeBytesProperty =
       format === "wav" ? "wavSizeBytes" : "flacSizeBytes";
 
-    await prisma.stem.update({
-      where: { id },
+    updated = await prisma.stem.updateMany({
+      where: {
+        id,
+        ...(sourceMp3Url !== undefined && { mp3Url: sourceMp3Url }),
+      },
       data: {
         [conversionStatusProperty]: status,
         ...(audioFileUrl && { [audioFileUrlProperty]: audioFileUrl }),
@@ -135,6 +152,12 @@ async function updateAudioFileConversionStatus(
         }),
       },
     });
+  }
+
+  if (updated.count === 0) {
+    throw new Error(
+      `The ${type === "full" ? "track" : "stem"} ${id} was deleted or its audio was replaced during the conversion`
+    );
   }
 }
 
@@ -150,6 +173,9 @@ export async function audioFileConversionProcessor(
       stemId ? `stem ${stemId}` : `track ${trackId}`
     }`
   );
+
+  // A file this attempt has uploaded but not yet saved
+  let uploadedUrl: string | undefined;
 
   try {
     // Get the track
@@ -183,6 +209,7 @@ export async function audioFileConversionProcessor(
     }
 
     if (type === "full") {
+      const sourceMp3Url = track.fullTrackMp3Url;
       const sourceUrlProperty =
         format === "wav" ? "fullTrackFlacUrl" : "fullTrackWavUrl";
 
@@ -203,7 +230,8 @@ export async function audioFileConversionProcessor(
         "full",
         trackId,
         AudioFileConversionStatus.IN_PROGRESS,
-        format
+        format,
+        { sourceMp3Url }
       );
 
       const audioBuffer = await convertToFormat(
@@ -219,6 +247,7 @@ export async function audioFileConversionProcessor(
         "tracks/",
         format
       );
+      uploadedUrl = audioFileUrl;
 
       // Update track with WAV URL and status
       await updateAudioFileConversionStatus(
@@ -226,9 +255,13 @@ export async function audioFileConversionProcessor(
         trackId,
         AudioFileConversionStatus.COMPLETED,
         format,
-        audioFileUrl,
-        audioBuffer.length
+        {
+          sourceMp3Url,
+          audioFileUrl,
+          audioFileSizeBytes: audioBuffer.length,
+        }
       );
+      uploadedUrl = undefined;
     } else {
       if (!stemId) {
         throw new Error("A stem ID is required for stem conversions");
@@ -237,6 +270,7 @@ export async function audioFileConversionProcessor(
       if (!stem) {
         throw new Error(`Stem ${stemId} not found`);
       }
+      const sourceMp3Url = stem.mp3Url;
 
       const sourceUrlProperty = format === "wav" ? "flacUrl" : "wavUrl";
 
@@ -257,7 +291,8 @@ export async function audioFileConversionProcessor(
         "stem",
         stemId,
         AudioFileConversionStatus.IN_PROGRESS,
-        format
+        format,
+        { sourceMp3Url }
       );
 
       const audioBuffer = await convertToFormat(
@@ -274,6 +309,7 @@ export async function audioFileConversionProcessor(
         "stems/",
         format
       );
+      uploadedUrl = wavUrl;
 
       // Update stem with WAV URL and status
       await updateAudioFileConversionStatus(
@@ -281,9 +317,13 @@ export async function audioFileConversionProcessor(
         stemId,
         AudioFileConversionStatus.COMPLETED,
         format,
-        wavUrl,
-        audioBuffer.length
+        {
+          sourceMp3Url,
+          audioFileUrl: wavUrl,
+          audioFileSizeBytes: audioBuffer.length,
+        }
       );
+      uploadedUrl = undefined;
     }
 
     console.log(
@@ -296,6 +336,14 @@ export async function audioFileConversionProcessor(
       `Error processing ${format.toUpperCase()} conversion job ${job.id}:`,
       error
     );
+
+    if (uploadedUrl) {
+      try {
+        await deleteFile(uploadedUrl);
+      } catch (cleanupError) {
+        console.error(`Failed to delete ${uploadedUrl}:`, cleanupError);
+      }
+    }
 
     // Only mark the conversion as failed once there are no retries left;
     // until then it is still in progress.

@@ -946,6 +946,86 @@ describe("audioFileConversionProcessor", () => {
     });
   });
 
+  it.each(["stem", "full"] as const)(
+    "doesn't replace new audio (%s) uploaded while it was converting",
+    async (type) => {
+      const user = await createUser();
+      fakeStorage.objects.set("originals/song.mod", moduleFixture("four.mod"));
+      const track = await createTrack(user, {
+        originalFormat: SourceFormat.MOD,
+        originalUrl: "originals/song.mod",
+        fullTrackMp3Url: "tracks/old.mp3",
+        isFork: true,
+      });
+      const stem = await createStem(track, { channel: 3, mp3Url: "stems/old.mp3" });
+      const getTarget = async () => {
+        if (type === "full") {
+          const { fullTrackFlacUrl, flacConversionStatus } = await getTrack(track.id);
+          return { flacUrl: fullTrackFlacUrl, flacConversionStatus };
+        }
+        const { flacUrl, flacConversionStatus } =
+          await prisma.stem.findUniqueOrThrow({ where: { id: stem.id } });
+        return { flacUrl, flacConversionStatus };
+      };
+      fakeConverters.convertAudioToFormat.mockImplementationOnce(async () => {
+        const reset = {
+          isFlacSource: true,
+          flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+        };
+        if (type === "full") {
+          await prisma.track.update({
+            where: { id: track.id },
+            data: {
+              ...reset,
+              fullTrackMp3Url: "tracks/new.mp3",
+              fullTrackFlacUrl: "tracks/new.flac",
+            },
+          });
+        } else {
+          await prisma.stem.update({
+            where: { id: stem.id },
+            data: {
+              ...reset,
+              channel: null,
+              mp3Url: "stems/new.mp3",
+              flacUrl: "stems/new.flac",
+            },
+          });
+        }
+        return Buffer.from("converted from the old audio");
+      });
+      const newFlac = type === "full" ? "tracks/new.flac" : "stems/new.flac";
+      const run = () =>
+        audioFileConversionProcessor(
+          createJob(
+            {
+              trackId: track.id,
+              type,
+              stemId: type === "stem" ? stem.id : undefined,
+              format: "flac",
+            },
+            { attempts: 3 }
+          ) as any
+        );
+
+      await expect(run()).rejects.toThrow("audio was replaced");
+      expect(await getTarget()).toEqual({
+        flacUrl: newFlac,
+        flacConversionStatus: AudioFileConversionStatus.NOT_STARTED,
+      });
+      // What it converted is removed
+      expect(fakeStorage.deleted).toHaveLength(1);
+      expect([...fakeStorage.objects.keys()]).toEqual(["originals/song.mod"]);
+
+      // The retry finds the new audio
+      await run();
+      expect(await getTarget()).toEqual({
+        flacUrl: newFlac,
+        flacConversionStatus: AudioFileConversionStatus.COMPLETED,
+      });
+    }
+  );
+
   it("doesn't render uploaded audio from the module if its FLAC is missing", async () => {
     const user = await createUser();
     fakeStorage.objects.set("originals/song.mod", moduleFixture("four.mod"));
