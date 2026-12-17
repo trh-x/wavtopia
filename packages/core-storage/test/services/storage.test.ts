@@ -81,7 +81,7 @@ describe("StorageService.getFileUrl", () => {
       "bucket",
       "a.mp3",
       expect.any(Number),
-      { "response-cache-control": "public, max-age=0" }
+      { "response-cache-control": "private, max-age=0" }
     );
   });
 });

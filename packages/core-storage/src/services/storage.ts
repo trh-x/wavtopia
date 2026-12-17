@@ -131,7 +131,8 @@ export class StorageService {
           ),
         }),
         ...(cacheExpiryInSeconds !== undefined && {
-          "response-cache-control": `public, max-age=${cacheExpiryInSeconds}`,
+          // Private, as the track may be
+          "response-cache-control": `private, max-age=${cacheExpiryInSeconds}`,
         }),
       };
 
